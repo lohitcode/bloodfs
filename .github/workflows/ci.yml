@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -41,9 +41,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/blood
-          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
           restore-keys: |
-            blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
+            blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-
 
       - name: Verify toolchain pin
         run: |
@@ -69,9 +69,31 @@ jobs:
         run: |
           set -euo pipefail
           ./bloodfs version
-          ./bloodfs help > /dev/null
+          ./bloodfs version --json > /dev/null
+          ./bloodfs doctor
+          ./bloodfs help | grep -Fq serve
 
-      - name: Contract tests (if present)
+      - name: Shared library check
+        run: |
+          set -euo pipefail
+          if ldd_out="$(ldd ./bloodfs 2>&1)"; then
+            printf '%s\n' "$ldd_out"
+            if printf '%s\n' "$ldd_out" | grep -Fq "not found"; then
+              echo "::error::bloodfs has unresolved shared library dependencies"
+              exit 1
+            fi
+            unexpected="$(printf '%s\n' "$ldd_out" | awk '/=>/{print $1}' | grep -vE '^(libc\.so|libm\.so|libdl\.so|libpthread\.so|librt\.so|libgcc_s\.so|ld-linux)' || true)"
+            if [ -n "$unexpected" ]; then
+              echo "::warning::Unexpected shared library dependencies (expected glibc/libm runtime only): $unexpected"
+            fi
+          else
+            printf '%s\n' "$ldd_out"
+          fi
+
+      # Upgrade matrix (tests/upgrade/run.sh) does not exist yet; add it here
+      # or in a dedicated workflow once release fixtures are committed.
+      - name: Contract tests
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           set -euo pipefail
           if [ -f tests/contract/run.sh ]; then

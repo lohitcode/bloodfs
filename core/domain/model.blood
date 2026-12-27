@@ -45,8 +45,11 @@ pub struct ObjectMeta {
     pub etag: str
     pub content_type: str
     pub last_modified: i64
+    /// UTC epoch seconds of initial creation (0 on legacy formatVersion 1 entries written before
+    /// this field existed; UI falls back to `last_modified` when 0). Preserved across overwrites.
+    pub created_at: i64 = 0
     /// Stored system headers (`cache-control`, `content-disposition`, `content-encoding`,
-    /// `content-language`, `expires`, `x-amz-website-redirect-location`).
+    /// `content-language`, `expires`). (`x-amz-website-redirect-location` is rejected with 501.)
     pub headers: Vec<Pair>
     /// User metadata names without the `x-amz-meta-` prefix (lower-case), values as sent.
     pub user_meta: Vec<Pair>

@@ -72,38 +72,77 @@ test "embedded assets stay offline and injection-free" {
     assert !APP_JS.contains("insertAdjacentHTML")
     assert !APP_JS.contains("document.write")
     assert !APP_JS.contains("eval(")
+    assert !APP_JS.contains("setAttribute('style'")
+    assert !APP_JS.contains("setAttribute(\"style\"")
     // Event handlers are attached with addEventListener only (el(..., { on: { click: fn } })),
     // never as inline on* attribute properties that CSP would block.
     assert !APP_JS.contains("onClick:") && !APP_JS.contains("onChange:") && !APP_JS.contains("onInput:") && !APP_JS.contains("onSubmit:")
     assert APP_JS.contains("fetch(")
     assert APP_JS.contains("textContent")
     assert APP_JS.contains("cors-json")
-    assert APP_JS.contains("hero-endpoint")
-    assert APP_JS.contains("data-theme-choice")
+    assert APP_JS.contains("sidebar-endpoint")
+    assert APP_JS.contains("bucket-search")
+    assert APP_JS.contains("bucket-sort")
+    assert APP_JS.contains("object-search")
+    assert APP_JS.contains("object-sort")
+    assert APP_JS.contains("workbench-inspector") || APP_JS.contains("inspector-body")
+    assert APP_JS.contains("theme-select")
+    assert APP_JS.contains("bui-select-menu")
+    assert APP_CSS.contains(".bui-select-trigger")
     assert THEME_SCRIPT.contains("localStorage")
 }
 
-test "stylesheet follows the editorial monochrome system" {
-    // Canvas, paper and the single danger accent.
-    assert APP_CSS.contains("--bg: #000000")
-    assert APP_CSS.contains("--bg: #f4f4f1")
-    assert APP_CSS.contains("--fg: #ffffff")
-    assert APP_CSS.contains("--fg: #0b0b0b")
-    assert APP_CSS.contains("--danger: #ff5c4d")
-    assert APP_CSS.contains("--danger: #c62828")
-    assert APP_CSS.contains("--invert-bg: #fafafa")
-    assert APP_CSS.contains("--invert-fg: #0c0c0c")
-    // Type stacks: Helvetica Neue display + system monospace, no webfonts.
-    assert APP_CSS.contains("\"Helvetica Neue\", Helvetica, Arial, sans-serif")
+test "stylesheet follows the Clean Workbench Blood Red system" {
+    // Clean Workbench Blood Red palette: soothing neutral surfaces + ruby-red actions.
+    assert APP_CSS.contains("--bg: #060607")
+    assert APP_CSS.contains("--bg: #f5f5f5")
+    assert APP_CSS.contains("--surface-1: #0f0f12")
+    assert APP_CSS.contains("--surface-2: #18181b")
+    assert APP_CSS.contains("--surface-3: #222227")
+    assert APP_CSS.contains("--surface-1: #fafafa")
+    assert APP_CSS.contains("--surface-2: #ffffff")
+    assert APP_CSS.contains("--border: #2c2c31")
+    assert APP_CSS.contains("--border: #dedee2")
+    assert APP_CSS.contains("--fg: #fafafa")
+    assert APP_CSS.contains("--fg: #18181b")
+    assert APP_CSS.contains("--muted: #a1a1aa")
+    assert APP_CSS.contains("--muted: #52525b")
+    assert APP_CSS.contains("--dim: #94949e")
+    assert APP_CSS.contains("--dim: #5d5d66")
+    assert APP_CSS.contains("--primary: #d91e3e")
+    assert APP_CSS.contains("--primary: #be1835")
+    assert APP_CSS.contains("--primary-hover: #be1835")
+    assert APP_CSS.contains("--primary-hover: #9c132b")
+    assert APP_CSS.contains("--primary-fg: #ffffff")
+    assert APP_CSS.contains("--primary-soft: rgba(217, 30, 62, 0.14)")
+    assert APP_CSS.contains("--primary-soft: rgba(190, 24, 53, 0.08)")
+    assert APP_CSS.contains("--accent-text: #ff7a8a")
+    assert APP_CSS.contains("--accent-text: #be1835")
+    assert APP_CSS.contains("--danger: #ff7a8a")
+    assert APP_CSS.contains("--danger: #be1835")
+    assert APP_CSS.contains("--ring:")
+    assert APP_CSS.contains("--success: #4ade80")
+    assert APP_CSS.contains("--success: #166534")
+    assert APP_CSS.contains("--backdrop:")
+    // System UI sans + system monospace, no webfonts.
+    assert APP_CSS.contains("system-ui, sans-serif")
     assert APP_CSS.contains("ui-monospace")
-    // Square, flat, hairline: no radii, shadows, gradients or glass.
-    assert APP_CSS.contains("border-radius: 0")
-    assert !APP_CSS.contains("border-radius: 4") && !APP_CSS.contains("border-radius: 6") && !APP_CSS.contains("border-radius: 7") && !APP_CSS.contains("border-radius: 8")
-    assert !APP_CSS.contains("border-radius: 9") && !APP_CSS.contains("border-radius: 10") && !APP_CSS.contains("border-radius: 12") && !APP_CSS.contains("border-radius: 999")
-    assert !APP_CSS.contains("box-shadow")
+    // Soft radii, custom select chevron without url(), soft focus rings.
+    assert APP_CSS.contains("--radius: 8px")
+    assert APP_CSS.contains("--radius-lg: 12px")
+    assert APP_CSS.contains("--radius-pill: 9999px")
+    assert APP_CSS.contains(".select-wrap")
+    assert APP_CSS.contains("appearance: none")
+    assert APP_CSS.contains("box-shadow: 0 0 0 3px var(--ring)")
+    // Bucket list flexes smoothly and Activity table stays compact at 1440x900.
+    assert APP_CSS.contains("min-height: 140px")
+    assert !APP_CSS.contains("min-width: 820px")
+    // Still strictly offline, no gradients, no blur, no webfonts, no shouting uppercase.
+    assert !APP_CSS.contains("url(")
     assert !APP_CSS.contains("gradient")
     assert !APP_CSS.contains("backdrop-filter")
     assert !APP_CSS.contains("@font-face")
+    assert !APP_CSS.contains("text-transform: uppercase")
     // Reduced motion is respected.
     assert APP_CSS.contains("prefers-reduced-motion: reduce")
 }
@@ -132,28 +171,50 @@ test "rendered page escapes dynamic config and carries no unresolved placeholder
     assert !page.contains("{{REGION}}")
     assert !page.contains("{{API_PORT}}")
     assert !page.contains("{{UI_PORT}}")
-    // Editorial masthead, numbered index navigation and terminal chrome.
+    // Clean Workbench shell: top bar, 3-pane collapsible/resizable layout, search/sort controls.
     assert page.contains("class=\"wordmark\"")
-    assert page.contains("v0.1.0 / BLOOD 0.0.24")
-    assert page.contains("Local objects.")
-    assert page.contains("S3 / R2 EMULATOR FOR THE BLOOD LANGUAGE")
-    assert page.contains("S3 &amp; R2 COMPATIBLE · LOCAL DEVELOPMENT &amp; CI ONLY")
-    assert page.contains("[1]</span>Buckets &amp; Objects")
-    assert page.contains("[2]</span>Keys &amp; Snippets")
-    assert page.contains("[3]</span>Bucket Settings")
-    assert page.contains("[4]</span>Live Request Log")
+    assert page.contains("v0.1.0 · blood 0.0.24")
+    assert !page.contains("Local objects.")
+    assert !page.contains("[1]</span>")
+    assert !page.contains("[2]</span>")
+    assert page.contains("id=\"workbench-sidebar\"")
+    assert page.contains("id=\"workbench-inspector\"")
+    assert page.contains("id=\"sidebar-resizer\"")
+    assert page.contains("id=\"inspector-resizer\"")
+    assert page.contains("role=\"separator\"")
+    assert page.contains("id=\"bucket-search\"")
+    assert page.contains("id=\"bucket-sort\"")
+    assert page.contains("id=\"object-search\"")
+    assert page.contains("id=\"object-sort\"")
+    assert page.contains("id=\"upload-drawer\"")
+    assert page.contains("id=\"create-bucket-form\"")
+    assert page.contains("id=\"inspector-title\"")
+    assert page.contains("id=\"inspector-body\"")
+    assert page.contains("id=\"inspector-close\"")
     assert page.contains("id=\"cors-json\"")
-    assert page.contains("id=\"preview-key\"")
-    assert page.contains("SYSTEM") && page.contains("LIGHT") && page.contains("DARK")
+    assert !page.contains("id=\"preview-key\"")
+    assert !page.contains("id=\"anon-banner\"")
+    assert page.contains("class=\"select-wrap")
+    assert page.contains(">System<") && page.contains(">Light<") && page.contains(">Dark<")
+    assert page.contains(">Modified<")
+    assert page.contains(">Created<")
     // Landmarks, skip link, tabs and live regions are part of the shell.
     assert page.contains("<header")
     assert page.contains("<nav")
-    assert page.contains("<main id=\"main\"")
+    assert page.contains("<main class=\"wb-main\" id=\"main\"")
     assert page.contains("<footer")
     assert page.contains("class=\"skip-link\"")
     assert page.contains("role=\"tablist\"")
     assert page.contains("aria-live=\"polite\"")
-    assert page.contains("<dialog")
+    assert page.contains("id=\"toasts-status\"")
+    assert page.contains("id=\"toasts-alert\"")
+    assert page.contains("id=\"log-filter-group\"")
+    assert page.contains("id=\"log-bucket-filter\"")
+    assert page.contains("id=\"uploads-table\"")
+    assert page.contains("id=\"presign-host\"")
+    assert page.contains("name=\"bloodfs-csrf\"")
+    assert page.contains("role=\"region\" aria-label=\"Confirm bucket deletion\"")
+    assert !page.contains("{{CSRF_TOKEN}}")
     // No inline style attributes (CSP style-src 'self') and no inline event handlers.
     assert !page.contains("style=\"")
     assert !page.contains("onclick=")
@@ -316,9 +377,16 @@ test "preview classification and content-type cleanup" {
     assert ui_preview_kind("image/svg+xml") == "text"
     assert ui_preview_kind("image/png") == "image"
     assert ui_preview_kind("image/jpeg") == "image"
+    assert ui_preview_kind("image/gif") == "image"
+    assert ui_preview_kind("image/webp") == "image"
+    assert ui_preview_kind("image/avif") == "image"
+    assert ui_preview_kind("image/bmp") == "image"
+    assert ui_preview_kind("image/x-icon") == "image"
+    assert ui_preview_kind("image/tiff") == ""
     assert ui_preview_kind("application/octet-stream") == ""
     assert ui_preview_kind("application/zip") == ""
-    assert ui_clean_content_type("text/plain\r\nX-Injected: 1") == "text/plainX-Injected: 1"
+    assert ui_clean_content_type("text/plain\r\nX-Injected: 1") == "text/plain"
+    assert ui_clean_content_type("text/plain\nX-Injected: 1") == "text/plain"
     assert ui_clean_content_type("   ") == "application/octet-stream"
     assert ui_clean_content_type("") == "application/octet-stream"
     assert ui_clean_content_type("image/png") == "image/png"
@@ -346,10 +414,19 @@ test "host allowlist and same-origin guards" {
     assert !ui_host_allowed(cfg.clone(), "127.0.0.1.evil.example")
     assert !ui_host_allowed(cfg.clone(), "")
     let exposed: Config = Config { host: "0.0.0.0".clone(), ..ui_test_cfg() }
-    assert ui_host_allowed(exposed, "anything.example:9001")
+    assert !ui_host_allowed(exposed.clone(), "anything.example:9001")
+    assert !ui_host_allowed(exposed.clone(), "")
+    assert ui_host_allowed(exposed.clone(), "127.0.0.1:9001")
+    assert ui_host_allowed(exposed.clone(), "localhost:9001")
+    assert ui_host_allowed(exposed.clone(), "0.0.0.0:9001")
+    let pub_cfg: Config = Config { host: "0.0.0.0".clone(), public_endpoint: "https://s3.example.test:9000".clone(), ..ui_test_cfg() }
+    assert ui_host_allowed(pub_cfg.clone(), "s3.example.test:9001")
+    assert !ui_host_allowed(pub_cfg.clone(), "evil.example.test:9001")
 
     let same: Vec<core.Header> = [ui_test_header("origin", "http://127.0.0.1:9001")]
     assert ui_same_origin(same.clone(), "127.0.0.1:9001")
+    let same_https: Vec<core.Header> = [ui_test_header("origin", "https://127.0.0.1:9001")]
+    assert ui_same_origin(same_https.clone(), "127.0.0.1:9001")
     assert ui_same_origin([].clone(), "127.0.0.1:9001")
     let cross: Vec<core.Header> = [ui_test_header("origin", "http://evil.example")]
     assert !ui_same_origin(cross.clone(), "127.0.0.1:9001")
@@ -357,8 +434,52 @@ test "host allowlist and same-origin guards" {
     assert !ui_same_origin(null_origin.clone(), "127.0.0.1:9001")
     let fetch_cross: Vec<core.Header> = [ui_test_header("sec-fetch-site", "cross-site")]
     assert !ui_same_origin(fetch_cross.clone(), "127.0.0.1:9001")
+    let fetch_same_site: Vec<core.Header> = [ui_test_header("sec-fetch-site", "same-site")]
+    assert !ui_same_origin(fetch_same_site.clone(), "127.0.0.1:9001")
+    let fetch_none: Vec<core.Header> = [ui_test_header("sec-fetch-site", "none")]
+    assert ui_same_origin(fetch_none.clone(), "127.0.0.1:9001")
     let fetch_same: Vec<core.Header> = [ui_test_header("sec-fetch-site", "same-origin"), ui_test_header("origin", "http://localhost:9001")]
     assert ui_same_origin(fetch_same.clone(), "localhost:9001")
+}
+
+test "csrf guard enforces constant-time token when configured" {
+    let empty_headers: Vec<core.Header> = []
+    assert ui_csrf_allowed(empty_headers.clone(), "".clone())
+    assert !ui_csrf_allowed(empty_headers.clone(), "abc123".clone())
+    assert !ui_csrf_allowed([ui_test_header("x-bloodfs-csrf", "wrong")], "abc123".clone())
+    assert ui_csrf_allowed([ui_test_header("x-bloodfs-csrf", "abc123")], "abc123".clone())
+    let page: str = render_app_page_with_csrf(ui_test_cfg(), "deadbeef0123".clone())
+    assert page.contains("<meta name=\"bloodfs-csrf\" content=\"deadbeef0123\">")
+    assert !page.contains("{{CSRF_TOKEN}}")
+}
+
+test "ui_api_locked rejects missing or invalid CSRF token on mutating requests" {
+    provide { std.sys.MemFs } {
+        let st: ServerState = new_state(store.memory(), 1798329600)
+        st.csrf_token = "tok123".clone()
+        let cfg: Config = ui_test_cfg()
+        let empty_headers: Vec<core.Header> = []
+        let empty_body: [u8] = std.bytes.of_str("").view_of()
+        let r_bad: Resp = ui_api_locked(cfg.clone(), mut st, "POST".clone(), "/api/credentials/reveal".clone(), "".clone(), empty_headers.clone(), empty_body, 1798329600)
+        assert r_bad.status == 403
+        let r_wrong: Resp = ui_api_locked(cfg.clone(), mut st, "POST".clone(), "/api/credentials/reveal".clone(), "".clone(), [ui_test_header("x-bloodfs-csrf", "nope")], empty_body, 1798329600)
+        assert r_wrong.status == 403
+        let r_ok: Resp = ui_api_locked(cfg.clone(), mut st, "POST".clone(), "/api/credentials/reveal".clone(), "".clone(), [ui_test_header("x-bloodfs-csrf", "tok123")], empty_body, 1798329600)
+        assert r_ok.status == 200
+        let ok_body: str = std.bytes.to_str(r_ok.body.view_of()) ?? ""
+        assert ok_body.contains("\"secretKey\":\"bloodfs-dev-secret\"")
+    }
+}
+
+test "write_ui_response sets CORP and COOP same-origin headers" {
+    let tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let date: [u8] = std.bytes.of_str("Date: Sun, 27 Dec 2026 16:59:40 GMT\r\n").view_of()
+    write_ui_response(mut tx, ui_json_error(404, "missing".clone()), date, true, false)
+    let out: str = std.bytes.to_str(tx.view_of()) ?? ""
+    assert out.contains("Cross-Origin-Resource-Policy: same-origin\r\n")
+    assert out.contains("Cross-Origin-Opener-Policy: same-origin\r\n")
+    assert out.contains("X-Content-Type-Options: nosniff\r\n")
+    assert out.contains("Cache-Control: no-store\r\n")
 }
 
 test "logs endpoint windows by since, reports counters and detects gaps" {
@@ -369,6 +490,7 @@ test "logs endpoint windows by since, reports counters and detects gaps" {
     for i in 0..3 {
         st.logNextSeq = i
         push_log(mut st, LogEntry { seq: i, time: core.iso8601(1798329600 + i.to_i64()), requestId: "req-$i".clone(), method: "GET".clone(), path: "/b/k$i".clone(), status: 200, bytesSent: 10, durationMs: 1, errorCode: "".clone() })
+        push_ui_log_meta(mut st, UiLogMeta { seq: i, bucket: "b".clone(), op: "GetObject".clone(), category: "object".clone(), has_diag: i == 2 })
     }
     // Simulate ring wrap: bump the sequence far ahead with only three buffered entries.
     st.logNextSeq = 500
@@ -376,6 +498,9 @@ test "logs endpoint windows by since, reports counters and detects gaps" {
     let body: str = std.bytes.to_str(all.body.view_of()) ?? ""
     assert body.contains("\"latestSeq\":500")
     assert body.contains("\"seq\":0") && body.contains("\"seq\":2")
+    assert body.contains("\"bucket\":\"b\"")
+    assert body.contains("\"op\":\"GetObject\"")
+    assert body.contains("\"hasDiag\":true")
     assert body.contains("\"requests\":3") && body.contains("\"bytesIn\":10") && body.contains("\"bytesOut\":30")
     assert body.contains("\"gap\":false")
     assert body.contains("\"ringCapacity\":1000")
@@ -412,6 +537,11 @@ test "state and error JSON serializers escape strings" {
     assert body.contains("\"presignMaxExpires\":604800")
     assert body.contains("\"previewLimit\":65536")
     assert body.contains("\"dataMode\":\"memory\"")
+    assert body.contains("\"secretKeyMasked\"")
+    assert body.contains("\"hasSecretKey\":true")
+    assert body.contains("\"secretKeyIsDefault\":true")
+    assert !body.contains("\"secretKey\":")
+    assert !body.contains("bloodfs-dev-secret")
     let err: Resp = ui_json_error(409, "quote \" and <tag> & slash \\ line\nbreak")
     let ebody: str = std.bytes.to_str(err.body.view_of()) ?? ""
     assert err.status == 409
@@ -430,4 +560,86 @@ test "endpoint host normalisation" {
     let named: Config = Config { host: "10.0.0.5".clone(), ..ui_test_cfg() }
     assert ui_endpoint_host(named.clone()) == "10.0.0.5"
     assert ui_client_endpoint(named) == "http://10.0.0.5:9000"
+}
+
+test "ui_sigv4_diff validates requestId and serves buffered diagnostics" {
+    let st: ServerState = new_state(store.memory(), 1798329600)
+    assert ui_sigv4_diff(st, "".clone()).status == 400
+    assert ui_sigv4_diff(st, "requestId=not-hex!".clone()).status == 400
+    assert ui_sigv4_diff(st, "requestId=abcdef0123456789".clone()).status == 404
+    push_sigv4_diag(mut st, SigV4Diag {
+        requestId: "abcdef0123456789".clone(),
+        mode: "header".clone(),
+        accessKeyMatched: true,
+        r#region: "us-east-1".clone(),
+        expectedRegion: "auto".clone(),
+        amzDate: "20261227T000000Z".clone(),
+        scope: "20261227/us-east-1/s3/aws4_request".clone(),
+        signedHeaders: ["host".clone()],
+        payloadHash: "UNSIGNED-PAYLOAD".clone(),
+        canonicalQuery: "".clone(),
+        canonicalRequest: "GET\n/\n\nhost:127.0.0.1:9000\n\nhost\nUNSIGNED-PAYLOAD".clone(),
+        stringToSign: "AWS4-HMAC-SHA256\n...".clone(),
+        expectedSignature: "aaa".clone(),
+        providedSignature: "bbb".clone(),
+        reason: "SignatureDoesNotMatch".clone(),
+    })
+    let found: Resp = ui_sigv4_diff(st, "requestId=abcdef0123456789".clone())
+    assert found.status == 200
+    let body: str = std.bytes.to_str(found.body.view_of()) ?? ""
+    assert body.contains("\"reason\":\"SignatureDoesNotMatch\"")
+    assert body.contains("\"expectedSignature\":\"aaa\"")
+    assert body.contains("\"providedSignature\":\"bbb\"")
+}
+
+test "ui_presign honors public_endpoint authority and validated host override" {
+    let now: i64 = core.epoch_from_civil(2026, 12, 27, 0, 0, 0)
+    let cfg: Config = Config { public_endpoint: "https://files.example.test:8443".clone(), ..ui_test_cfg() }
+    let r_def: Resp = ui_presign(cfg.clone(), "bucket=my-bucket&key=hello.txt&method=GET&expires=300".clone(), now)
+    assert r_def.status == 200
+    let b_def: str = std.bytes.to_str(r_def.body.view_of()) ?? ""
+    assert b_def.contains("\"host\":\"files.example.test:8443\"")
+    let r_ovr: Resp = ui_presign(cfg.clone(), "bucket=my-bucket&key=hello.txt&host=cdn.local:9000".clone(), now)
+    assert r_ovr.status == 200
+    let b_ovr: str = std.bytes.to_str(r_ovr.body.view_of()) ?? ""
+    assert b_ovr.contains("\"host\":\"cdn.local:9000\"")
+    let r_bad: Resp = ui_presign(cfg.clone(), "bucket=my-bucket&key=hello.txt&host=evil/path".clone(), now)
+    assert r_bad.status == 400
+}
+
+test "ui_list_uploads lists across buckets and ui_abort_upload drops uploads" {
+    provide { std.sys.MemFs } {
+        let st: ServerState = new_state(store.memory(), 1798329600)
+        let _ = store.create_bucket(mut st.store, "alpha".clone(), 1798329600)
+        let _ = store.create_bucket(mut st.store, "beta".clone(), 1798329600)
+        let _ = store.create_upload(mut st.store, core.UploadMeta {
+            upload_id: "u1".clone(),
+            bucket: "alpha".clone(),
+            key: "big.bin".clone(),
+            initiated: 1798329600,
+            content_type: "application/octet-stream".clone(),
+            headers: [],
+            user_meta: [],
+            checksum_algorithm: "".clone(),
+            checksum_type: "".clone(),
+            storage_class: "STANDARD".clone(),
+            parts: [],
+        })
+        let all_r: Resp = ui_list_uploads(st, "".clone())
+        assert all_r.status == 200
+        let all_b: str = std.bytes.to_str(all_r.body.view_of()) ?? ""
+        assert all_b.contains("\"uploadId\":\"u1\"")
+        assert all_b.contains("\"key\":\"big.bin\"")
+        let beta_r: Resp = ui_list_uploads(st, "bucket=beta".clone())
+        assert beta_r.status == 200
+        let beta_b: str = std.bytes.to_str(beta_r.body.view_of()) ?? ""
+        assert beta_b.contains("\"uploads\":[]")
+        let abort_r: Resp = ui_abort_upload(mut st, "bucket=alpha&key=big.bin&uploadId=u1".clone())
+        assert abort_r.status == 200
+        let abort_b: str = std.bytes.to_str(abort_r.body.view_of()) ?? ""
+        assert abort_b.contains("\"aborted\":true")
+        let after_r: Resp = ui_list_uploads(st, "bucket=alpha".clone())
+        let after_b: str = std.bytes.to_str(after_r.body.view_of()) ?? ""
+        assert after_b.contains("\"uploads\":[]")
+    }
 }

@@ -11,6 +11,13 @@ priv fn sample_meta(bucket: str, key: str, etag: str, size: u64) -> core.ObjectM
     }
 }
 
+priv fn sample_upload(bucket: str, id: str, key: str) -> core.UploadMeta {
+    core.UploadMeta {
+        upload_id: id.clone(), bucket: bucket.clone(), key: key.clone(), initiated: 10, content_type: "application/octet-stream",
+        headers: [], user_meta: [], checksum_algorithm: "CRC64NVME", checksum_type: "", storage_class: "STANDARD", parts: [],
+    }
+}
+
 test "memory store: buckets, objects, listing" {
     provide { std.sys.MemFs } {
         let s: Store = memory()
@@ -56,6 +63,10 @@ test "disk store: atomic persist and reopen" {
         assert std.sys.Fs.exists("/data/format.json") ?? false
         assert std.sys.Fs.exists("/data/index.json") ?? false
         assert std.sys.Fs.exists("/data/$slot") ?? false
+        // delete_object removes payload blob as well as metadata.
+        assert delete_object(mut s2, "app", "k/one.txt")
+        assert !(std.sys.Fs.exists("/data/$slot") ?? true)
+        assert read_object_bytes(s2, "app", "k/one.txt") == .None
     }
 }
 
@@ -63,11 +74,14 @@ test "multipart parts: replace, list, drop" {
     provide { std.sys.MemFs } {
         let s: Store = open("/data2")
         assert create_bucket(mut s, "app", 10)
-        let up: core.UploadMeta = core.UploadMeta {
-            upload_id: "u1", bucket: "app", key: "big.bin", initiated: 10, content_type: "application/octet-stream",
-            headers: [], user_meta: [], checksum_algorithm: "CRC64NVME", checksum_type: "", storage_class: "STANDARD", parts: [],
-        }
-        assert create_upload(mut s, up)
+        // Missing bucket and duplicate upload_id are rejected.
+        assert !create_upload(mut s, sample_upload("missing", "u0", "big.bin"))
+        let up: core.UploadMeta = sample_upload("app", "u1", "big.bin")
+        assert create_upload(mut s, up.clone())
+        assert !create_upload(mut s, up)
+        // Bucket with only an in-progress upload cannot be deleted (code 2).
+        assert bucket_object_count(s, "app") == 0
+        assert delete_bucket(mut s, "app") == 2
         let p2: core.PartMeta = core.PartMeta { part_number: 2, size: 3, etag: "e2", last_modified: 11, checksums: [] }
         let p1: core.PartMeta = core.PartMeta { part_number: 1, size: 3, etag: "e1", last_modified: 12, checksums: [] }
         assert put_part(mut s, "app", "u1", p2, std.bytes.of_str("two"))
@@ -86,9 +100,180 @@ test "multipart parts: replace, list, drop" {
         if get_upload(s2, "app", "u1") is .Some(u) {
             assert u.parts.len() == 2
         } else { assert false }
+        let p1_slot: str = blob_slot_part("app", "u1", 1)
+        let p2_slot: str = blob_slot_part("app", "u1", 2)
+        assert std.sys.Fs.exists("/data2/$p1_slot") ?? false
+        assert std.sys.Fs.exists("/data2/$p2_slot") ?? false
         assert !put_part(mut s2, "app", "nope", p1, std.bytes.of_str("x"))
         assert drop_upload(mut s2, "app", "u1")
         assert get_upload(s2, "app", "u1") == .None
+        assert !(std.sys.Fs.exists("/data2/$p1_slot") ?? true)
+        assert !(std.sys.Fs.exists("/data2/$p2_slot") ?? true)
         assert !drop_upload(mut s2, "app", "u1")
+        assert delete_bucket(mut s2, "app") == 0
+    }
+}
+
+test "open refuses corrupt index.json and invalid format.json" {
+    provide { std.sys.MemFs } {
+        // Corrupt index.json must fail to open (never silently wipe).
+        let _ = try { std.sys.Fs.make_dir_all("/bad-idx")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.write("/bad-idx/index.json", std.bytes.of_str("{bad"))?; true } catch { _ => false }
+        assert try_open("/bad-idx") is .Err(_)
+
+        // Unsupported format_version (99) must be refused.
+        let _ = try { std.sys.Fs.make_dir_all("/bad-ver")?; true } catch { _ => false }
+        let bad_ver: core.FormatFile = core.FormatFile { format_version: 99, product: "bloodfs", created_with: "9.9.9" }
+        let _ = try { std.sys.Fs.write("/bad-ver/format.json", std.bytes.of_str(std.json.encode(bad_ver)))?; true } catch { _ => false }
+        assert try_open("/bad-ver") is .Err(_)
+
+        // Wrong product must be refused.
+        let _ = try { std.sys.Fs.make_dir_all("/bad-prod")?; true } catch { _ => false }
+        let bad_prod: core.FormatFile = core.FormatFile { format_version: 1, product: "other", created_with: "0.1.0" }
+        let _ = try { std.sys.Fs.write("/bad-prod/format.json", std.bytes.of_str(std.json.encode(bad_prod)))?; true } catch { _ => false }
+        assert try_open("/bad-prod") is .Err(_)
+
+        // Corrupt format.json must be refused.
+        let _ = try { std.sys.Fs.make_dir_all("/bad-fmt")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.write("/bad-fmt/format.json", std.bytes.of_str("not-json"))?; true } catch { _ => false }
+        assert try_open("/bad-fmt") is .Err(_)
+
+        // Invalid path segment in index.json must be refused on open.
+        let _ = try { std.sys.Fs.make_dir_all("/bad-seg")?; true } catch { _ => false }
+        let bad_state: core.DataState = core.DataState {
+            buckets: [core.BucketMeta { name: "../evil", created_at: 1, cors: [] }],
+            objects: [],
+            uploads: [],
+        }
+        let _ = try { std.sys.Fs.write("/bad-seg/index.json", std.bytes.of_str(std.json.encode(bad_state)))?; true } catch { _ => false }
+        assert try_open("/bad-seg") is .Err(_)
+    }
+}
+
+test "path traversal segment validation" {
+    assert valid_segment("app")
+    assert valid_segment("u1")
+    assert !valid_segment("")
+    assert !valid_segment(".")
+    assert !valid_segment("..")
+    assert !valid_segment("../evil")
+    assert !valid_segment("a/b")
+    assert !valid_segment("a\\b")
+
+    provide { std.sys.MemFs } {
+        let s: Store = open("/seg-test")
+        assert !create_bucket(mut s, "../evil", 10)
+        assert !create_bucket(mut s, "a/b", 10)
+        assert !create_bucket(mut s, "a\\b", 10)
+        assert !create_bucket(mut s, "..", 10)
+        assert !create_bucket(mut s, ".", 10)
+        assert !create_bucket(mut s, "", 10)
+        assert create_bucket(mut s, "app", 10)
+        assert !create_upload(mut s, sample_upload("app", "../../x", "k"))
+        assert !create_upload(mut s, sample_upload("app", "a/b", "k"))
+        assert !create_upload(mut s, sample_upload("app", "a\\b", "k"))
+        assert !create_upload(mut s, sample_upload("app", "..", "k"))
+        assert !create_upload(mut s, sample_upload("app", "", "k"))
+        assert try_blob_slot_object("../evil", "k") == .None
+        assert try_blob_slot_part("app", "../../x", 1) == .None
+        assert delete_bucket(mut s, "../evil") == 1
+        assert !put_object(mut s, "../evil", sample_meta("../evil", "k", "e", 0), [])
+        assert read_object_bytes(s, "../evil", "k") == .None
+        assert !delete_object(mut s, "../evil", "k")
+    }
+}
+
+test "zero-byte and trailing-slash marker round-trip" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/marker-test")
+        assert create_bucket(mut s, "app", 10)
+        assert put_object(mut s, "app", sample_meta("app", "dir/", "d41d8cd98f00b204e9800998ecf8427e", 0), [])
+        assert put_object(mut s, "app", sample_meta("app", "empty.bin", "d41d8cd98f00b204e9800998ecf8427e", 0), [])
+        let s2: Store = open("/marker-test")
+        if get_object(s2, "app", "dir/") is .Some(o) {
+            assert o.key == "dir/" && o.size == 0
+        } else { assert false }
+        if read_object_bytes(s2, "app", "dir/") is .Some(bytes) {
+            assert bytes.is_empty()
+        } else { assert false }
+        if read_object_bytes(s2, "app", "empty.bin") is .Some(bytes) {
+            assert bytes.is_empty()
+        } else { assert false }
+        let entries: Vec<core.ListEntry> = list_entries(s2, "app", "dir/")
+        assert entries.len() == 1 && entries[0].key == "dir/" && entries[0].size == 0
+        assert delete_object(mut s2, "app", "dir/")
+        assert get_object(s2, "app", "dir/") == .None
+    }
+}
+
+test "delete_bucket returns 3 on persist failure and preserves RAM state" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/fail-persist")
+        assert create_bucket(mut s, "app", 10)
+        // Replace index.json with a non-empty directory so atomic rename over index.json fails.
+        let _ = try { std.sys.Fs.remove("/fail-persist/index.json")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all("/fail-persist/index.json/block")?; true } catch { _ => false }
+        assert delete_bucket(mut s, "app") == 3
+        assert bucket_exists(s, "app")
+        // Also verify delete_object and drop_upload refuse to delete RAM/blobs when persist fails.
+        let _ = try { std.sys.Fs.remove_tree("/fail-persist/index.json")?; true } catch { _ => false }
+        assert put_object(mut s, "app", sample_meta("app", "k.txt", "e1", 2), std.bytes.of_str("hi"))
+        let slot: str = blob_slot_object("app", "k.txt")
+        assert create_upload(mut s, sample_upload("app", "u9", "big"))
+        let p1: core.PartMeta = core.PartMeta { part_number: 1, size: 3, etag: "ep", last_modified: 11, checksums: [] }
+        assert put_part(mut s, "app", "u9", p1, std.bytes.of_str("abc"))
+        let pslot: str = blob_slot_part("app", "u9", 1)
+        let _ = try { std.sys.Fs.remove("/fail-persist/index.json")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all("/fail-persist/index.json/block")?; true } catch { _ => false }
+        assert !delete_object(mut s, "app", "k.txt")
+        assert get_object(s, "app", "k.txt") is .Some(_)
+        assert std.sys.Fs.exists("/fail-persist/$slot") ?? false
+        assert !drop_upload(mut s, "app", "u9")
+        assert get_upload(s, "app", "u9") is .Some(_)
+        assert std.sys.Fs.exists("/fail-persist/$pslot") ?? false
+    }
+}
+
+test "real disk: write_durable, temp sweep, delete_object, drop_upload dir removal" {
+    provide { std.sys.SystemFs } {
+        let (pid, seq): (i32, u64) = std.sys.Fs.temp_seed("store-test")
+        let root: str = "/tmp/bloodfs-store-test-${pid}-${seq}"
+        let _ = try { std.sys.Fs.remove_tree(root.clone())?; true } catch { _ => false }
+        defer { let _ = try { std.sys.Fs.remove_tree(root.clone())?; true } catch { _ => false } }
+
+        let .Ok(s) = try_open(root.clone()) else {
+            assert false
+            return ()
+        }
+        assert create_bucket(mut s, "app", 10)
+        assert put_object(mut s, "app", sample_meta("app", "dir/", "d41d8cd98f00b204e9800998ecf8427e", 0), [])
+        assert put_object(mut s, "app", sample_meta("app", "hello.txt", "e1", 5), std.bytes.of_str("hello"))
+        assert create_upload(mut s, sample_upload("app", "u1", "multi.bin"))
+        let p1: core.PartMeta = core.PartMeta { part_number: 1, size: 3, etag: "e1", last_modified: 12, checksums: [] }
+        assert put_part(mut s, "app", "u1", p1, std.bytes.of_str("one"))
+
+        // Leave a stale temp file in root and verify try_open sweeps it.
+        let stale_tmp: str = "$root/index.json.tmp.999.1"
+        let _ = try { std.sys.Fs.write(stale_tmp.clone(), std.bytes.of_str("partial"))?; true } catch { _ => false }
+        assert std.sys.Fs.exists(stale_tmp.clone()) ?? false
+
+        // No temp files remain from write_durable before reopen except our injected stale file.
+        let .Ok(s2) = try_open(root.clone()) else {
+            assert false
+            return ()
+        }
+        assert !(std.sys.Fs.exists(stale_tmp) ?? true)
+        assert read_object_bytes(s2, "app", "hello.txt") is .Some(b) && (std.bytes.to_str(b.view_of()) ?? "") == "hello"
+        assert read_object_bytes(s2, "app", "dir/") is .Some(zb) && zb.is_empty()
+
+        let obj_slot: str = blob_slot_object("app", "hello.txt")
+        assert delete_object(mut s2, "app", "hello.txt")
+        assert !(std.sys.Fs.exists("$root/$obj_slot") ?? true)
+
+        let part_slot: str = blob_slot_part("app", "u1", 1)
+        assert drop_upload(mut s2, "app", "u1")
+        assert !(std.sys.Fs.exists("$root/$part_slot") ?? true)
+        // Verify the empty upload directory itself was removed (best-effort).
+        assert !(std.sys.Fs.exists("$root/uploads/app/u1") ?? true)
     }
 }

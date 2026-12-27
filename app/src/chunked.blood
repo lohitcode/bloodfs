@@ -80,12 +80,26 @@ pub fn decode_aws_chunked(raw: [u8]) -> ChunkedResult {
                 }
                 if found_colon && colon > a {
                     let (vs, ve) = trim_bytes(raw, colon + 1, b)
-                    let name: str = core.ascii_lower(std.bytes.to_str(raw[a..colon]) ?? "")
-                    let value: str = std.bytes.to_str(raw[vs..ve]) ?? ""
-                    trailers.push(core.Header { name, value })
+                    let name_opt: Option<str> = try { .Some(std.bytes.to_str(raw[a..colon])?) } catch { _ => .None }
+                    let val_opt: Option<str> = try { .Some(std.bytes.to_str(raw[vs..ve])?) } catch { _ => .None }
+                    if name_opt is .Some(raw_name) && val_opt is .Some(value) {
+                        let name: str = core.ascii_lower(raw_name)
+                        if !is_valid_header_name(name.clone()) || contains_ctl_or_nul(value.clone()) {
+                            ok = false
+                            break
+                        }
+                        trailers.push(core.Header { name, value })
+                    } else {
+                        ok = false
+                        break
+                    }
+                } else {
+                    ok = false
+                    break
                 }
                 pos = te + 2
             }
+            if ok && pos != n { ok = false }
             break
         }
         if sz > n - pos || pos + sz + 2 > n { ok = false; break }

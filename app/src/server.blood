@@ -42,33 +42,94 @@ fn text_log_line(entry: LogEntry) -> str {
     out
 }
 
+fn classify_s3_op(req: Req) -> (str, str) {
+    let m: str = req.method.clone()
+    let q: str = req.raw_query.clone()
+    if m == "OPTIONS" { return ("CorsPreflight".clone(), "cors".clone()) }
+    if req.bucket.is_empty() {
+        if m == "GET" && (req.path == "/" || req.path.is_empty()) {
+            return ("ListBuckets".clone(), "service".clone())
+        }
+        return ("Unknown".clone(), "service".clone())
+    }
+    if req.key.is_empty() {
+        if core.query_has(q.clone(), "cors") {
+            if m == "PUT" { return ("PutBucketCors".clone(), "cors".clone()) }
+            if m == "GET" { return ("GetBucketCors".clone(), "cors".clone()) }
+            if m == "DELETE" { return ("DeleteBucketCors".clone(), "cors".clone()) }
+            return ("BucketCors".clone(), "cors".clone())
+        }
+        if core.query_has(q.clone(), "location") { return ("GetBucketLocation".clone(), "bucket".clone()) }
+        if core.query_has(q.clone(), "uploads") { return ("ListMultipartUploads".clone(), "multipart".clone()) }
+        if core.query_has(q.clone(), "delete") { return ("DeleteObjects".clone(), "object".clone()) }
+        if m == "PUT" { return ("CreateBucket".clone(), "bucket".clone()) }
+        if m == "HEAD" { return ("HeadBucket".clone(), "bucket".clone()) }
+        if m == "DELETE" { return ("DeleteBucket".clone(), "bucket".clone()) }
+        if m == "GET" {
+            if core.query_get(q.clone(), "list-type") == .Some("2") {
+                return ("ListObjectsV2".clone(), "bucket".clone())
+            }
+            return ("ListObjects".clone(), "bucket".clone())
+        }
+        return ("Unknown".clone(), "bucket".clone())
+    }
+    if core.query_has(q.clone(), "uploads") && m == "POST" {
+        return ("CreateMultipartUpload".clone(), "multipart".clone())
+    }
+    if core.query_has(q.clone(), "uploadId") {
+        if m == "POST" { return ("CompleteMultipartUpload".clone(), "multipart".clone()) }
+        if m == "GET" { return ("ListParts".clone(), "multipart".clone()) }
+        if m == "DELETE" { return ("AbortMultipartUpload".clone(), "multipart".clone()) }
+        if m == "PUT" { return ("UploadPart".clone(), "multipart".clone()) }
+        return ("Multipart".clone(), "multipart".clone())
+    }
+    if m == "GET" { return ("GetObject".clone(), "object".clone()) }
+    if m == "HEAD" { return ("HeadObject".clone(), "object".clone()) }
+    if m == "PUT" {
+        if core.header_get(req.headers, "x-amz-copy-source") is .Some(_) {
+            return ("CopyObject".clone(), "object".clone())
+        }
+        return ("PutObject".clone(), "object".clone())
+    }
+    if m == "DELETE" { return ("DeleteObject".clone(), "object".clone()) }
+    ("Unknown".clone(), "other".clone())
+}
+
 /// Handles one request while the state mutex is held. Never fails: all errors become responses.
 pub fn handle_locked(cfg: Config, mut st: ServerState, method: str, target: str, header_block: str, body: [u8]) -> Handled needs { std.sys.Fs, std.sys.Clock } {
     let now: i64 = now_secs()
     st.requests += 1
     let req_id: str = make_request_id(st.requests, st.startedAt)
-    let req: Req = parse_request(method.clone(), target.clone(), header_block.clone(), body)
-    let started: i64 = std.time.wall_ns()
-    let resp: Resp = dispatch(cfg.clone(), mut st, req, req_id.clone(), now)
-    let ended: i64 = std.time.wall_ns()
-    let dur_ms: u64 = if ended > started { ((ended - started) / 1_000_000).to_u64() } else { 0 }
+    let req: Req = parse_request_with_endpoint(method.clone(), target.clone(), header_block.clone(), body, cfg.public_endpoint.clone())
+    let is_head: bool = req.method == "HEAD"
+    let timer: std.time.Timer = std.time.Timer.start()
+    let (resp, diag) = dispatch_with_diag(cfg.clone(), mut st, req, req_id.clone(), now)
+    let dur_ms: u64 = timer.elapsed_ms()
     let err_code: str = extract_error_code(resp)
+    let bytes_sent: u64 = if is_head { 0u64 } else { resp.body.len() }
+    let seq: u64 = st.logNextSeq
     let entry: LogEntry = LogEntry {
-        seq: st.logNextSeq,
+        seq,
         time: core.iso8601(now),
         requestId: req_id.clone(),
         method: req.method.clone(),
         path: log_safe(req.raw_path.clone()),
         status: resp.status,
-        bytesSent: resp.body.len(),
+        bytesSent: bytes_sent,
         durationMs: dur_ms,
         errorCode: err_code,
     }
+    let has_diag: bool = diag is .Some(_)
+    if diag is .Some(d) {
+        push_sigv4_diag(mut st, d)
+    }
+    let (op, category) = classify_s3_op(req)
+    push_ui_log_meta(mut st, UiLogMeta { seq, bucket: req.bucket.clone(), op, category, has_diag })
     st.logNextSeq += 1
     st.bytesIn += req.body.len()
-    st.bytesOut += resp.body.len()
+    st.bytesOut += bytes_sent
     push_log(mut st, entry.clone())
-    Handled { resp, reqId: req_id, entry, isHead: req.method == "HEAD" }
+    Handled { resp, reqId: req_id, entry, isHead: is_head }
 }
 
 /// Capability-carrying handler layer provided at the program root (see platform/src/server.blood).

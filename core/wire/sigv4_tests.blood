@@ -92,6 +92,77 @@ test "sigv4 header parsing rejects malformed values" {
     assert normalized_join_test() == "host:localhost:9000"
 }
 
+test "sigv4 canonical query normalizes RFC 3986 and excludes encoded signature" {
+    assert canonical_query_string("prefix=a/b", false) == "prefix=a%2Fb"
+    assert canonical_query_string("prefix=a%2fb", false) == "prefix=a%2Fb"
+    assert canonical_query_string("k=%7e&%41=%7E", false) == "A=~&k=~"
+    assert canonical_query_string("b=2&a=z&a=A&a=1&a=", false) == "a=&a=1&a=A&a=z&b=2"
+    assert canonical_query_string("a=1&X-Amz%2DSignature=deadbeef&b=2", true) == "a=1&b=2"
+    assert canonical_query_string("a=1&X-Amz%2DSignature=deadbeef&b=2", false) == "X-Amz-Signature=deadbeef&a=1&b=2"
+    assert canonical_query_string("k=a+b", false) == "k=a%2Bb"
+    assert canonical_query_string("raw=%ff", false) == "raw=%FF"
+}
+
+test "sigv4 parse_authorization rejects strict edge cases" {
+    let valid_sig: str = "fbf4db923e3bbc9fec69cd7f792a1e184ac80b5538c09e6ba81ea17ae4294159"
+    // Missing whitespace after algorithm.
+    assert parse_authorization("AWS4-HMAC-SHA256Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig") == .None
+    // Duplicate directives.
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, Credential=AK2/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, SignedHeaders=range, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig, Signature=$valid_sig") == .None
+    // Unknown directive and trailing comma.
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig, Extra=1") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig,") == .None
+    // Empty credential fields and non-digit date.
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101//s3/aws4_request, SignedHeaders=host, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1//aws4_request, SignedHeaders=host, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/2026010a/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/202601/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig") == .None
+    // Non-hex signature.
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=zbf4db923e3bbc9fec69cd7f792a1e184ac80b5538c09e6ba81ea17ae4294159") == .None
+    // Bad SignedHeaders: empty segment, unsorted, duplicate.
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host;;range, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=range;host, Signature=$valid_sig") == .None
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host;host, Signature=$valid_sig") == .None
+    // Tab after algorithm is accepted.
+    assert parse_authorization("AWS4-HMAC-SHA256\tCredential=AK/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=$valid_sig") is .Some(_)
+}
+
+test "sigv4 parse_presign_query rejects strict edge cases" {
+    let base_sig: str = "4b2ea43365d3807d5511b4e2024bb31bb778498b2ed2458d3c2cf1f5e6404736"
+    let base: str = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=$base_sig"
+    assert parse_presign_query(base) is .Some(_)
+    // Duplicate X-Amz-* parameter.
+    assert parse_presign_query("$base&X-Amz-Expires=900") == .None
+    assert parse_presign_query("$base&X-Amz-Security-Token=a&X-Amz-Security-Token=b") == .None
+    // Bad signature length / non-hex.
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=abcd") == .None
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=zb2ea43365d3807d5511b4e2024bb31bb778498b2ed2458d3c2cf1f5e6404736") == .None
+    // Bad expires: leading '+', over max, non-digits.
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=%2B900&X-Amz-SignedHeaders=host&X-Amz-Signature=$base_sig") == .None
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=604801&X-Amz-SignedHeaders=host&X-Amz-Signature=$base_sig") == .None
+    // Date mismatch between X-Amz-Date and X-Amz-Credential.
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20260102%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=$base_sig") == .None
+    // Impossible calendar date in X-Amz-Date.
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20250229%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20250229T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=$base_sig") == .None
+    // Unsorted signed headers.
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AK%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=range;host&X-Amz-Signature=$base_sig") == .None
+}
+
+test "sigv4 payload literals and empty canonical uri default" {
+    assert is_known_payload_literal(UNSIGNED_PAYLOAD)
+    assert is_known_payload_literal(STREAMING_PAYLOAD)
+    assert is_known_payload_literal(STREAMING_PAYLOAD_TRAILER)
+    assert is_known_payload_literal(STREAMING_UNSIGNED_TRAILER)
+    assert !is_known_payload_literal("NOT-A-VALID-LITERAL")
+    assert !is_known_payload_literal("")
+    let hs: Vec<Header> = [Header { name: "host", value: "localhost:9000" }]
+    let creq: str = canonical_request("GET", "", "", hs, ["host"], UNSIGNED_PAYLOAD)
+    assert creq.starts_with("GET\n/\n\nhost:localhost:9000\n\nhost\nUNSIGNED-PAYLOAD")
+}
+
 priv fn normalized_join_test() -> str {
     let hs: Vec<Header> = [
         Header { name: "host", value: "  localhost:9000  " },

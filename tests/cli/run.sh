@@ -45,7 +45,16 @@ mkdir -p "$TMP_HOME"
 export HOME="$TMP_HOME"
 
 PORT_PID=""
+SERVER_PID=""
+stop_server() {
+  if [ -n "$SERVER_PID" ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+    SERVER_PID=""
+  fi
+}
 cleanup() {
+  stop_server
   if [ -n "$PORT_PID" ]; then
     kill "$PORT_PID" 2>/dev/null || true
     wait "$PORT_PID" 2>/dev/null || true
@@ -173,6 +182,49 @@ write_format() { # path format_version product created_with
 
 dir_is_empty() { # dir
   [ -z "$(ls -A "$1" 2>/dev/null)" ]
+}
+
+alloc_ports() { # prints two distinct free TCP ports on 127.0.0.1
+  python3 -c '
+import socket
+s1 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s1.bind(("127.0.0.1", 0))
+s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s2.bind(("127.0.0.1", 0))
+print("%d %d" % (s1.getsockname()[1], s2.getsockname()[1]))
+s1.close()
+s2.close()
+'
+}
+
+port_is_open() { # port
+  python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(0.2)
+try:
+    rc = s.connect_ex(("127.0.0.1", int(sys.argv[1])))
+finally:
+    s.close()
+raise SystemExit(0 if rc == 0 else 1)
+' "$1" 2>/dev/null
+}
+
+wait_for_port() { # port pid
+  local port="$1"
+  local pid="$2"
+  local i=0
+  while [ "$i" -lt 100 ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      return 1
+    fi
+    if port_is_open "$port"; then
+      return 0
+    fi
+    sleep 0.05
+    i=$((i + 1))
+  done
+  return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -601,6 +653,223 @@ test_unreadable_data_dir() {
 }
 
 # ---------------------------------------------------------------------------
+# serve CLI, UI, lock, format refusal and JSON logs (BF-025)
+# ---------------------------------------------------------------------------
+
+test_serve_flag_and_env_errors() {
+  begin_test "unknown --name=value flag, serve --check, and invalid BLOODFS_HOST"
+  reset_env
+  run_bfs --prot=9001
+  expect_rc 2
+  err_has "unknown flag"
+
+  run_bfs serve --check
+  expect_rc 2
+  err_has "--check"
+
+  export BLOODFS_HOST=not-a-valid-host
+  run_bfs doctor --json
+  if [ "$RC" -eq 0 ]; then
+    note_fail "expected non-zero exit for invalid BLOODFS_HOST, got 0"
+  fi
+  expect_rc 2
+  err_has "BLOODFS_HOST"
+  end_test
+}
+
+test_serve_no_ui() {
+  begin_test "serve --no-ui leaves the UI port closed"
+  reset_env
+  local ports api_port ui_port
+  ports="$(alloc_ports)"
+  api_port="${ports%% *}"
+  ui_port="${ports#* }"
+  if [ -z "$api_port" ] || [ -z "$ui_port" ]; then
+    note_fail "could not allocate free ports"
+    end_test
+    return
+  fi
+  : > "$OUT_FILE"
+  : > "$ERR_FILE"
+  "$BIN" serve --data-dir memory --port "$api_port" --ui-port "$ui_port" --no-ui > "$OUT_FILE" 2> "$ERR_FILE" &
+  SERVER_PID=$!
+  if ! wait_for_port "$api_port" "$SERVER_PID"; then
+    note_fail "server did not start listening on API port $api_port (stderr: $(one_line "$(cat "$ERR_FILE")"))"
+  elif port_is_open "$ui_port"; then
+    note_fail "UI port $ui_port unexpectedly accepted connections with --no-ui"
+  fi
+  stop_server
+  end_test
+}
+
+test_serve_env_ui_off() {
+  begin_test "BLOODFS_UI=off and BLOODFS_UI=OFF leave the UI port closed"
+  local val
+  for val in off OFF; do
+    reset_env
+    export BLOODFS_UI="$val"
+    local ports api_port ui_port
+    ports="$(alloc_ports)"
+    api_port="${ports%% *}"
+    ui_port="${ports#* }"
+    if [ -z "$api_port" ] || [ -z "$ui_port" ]; then
+      note_fail "could not allocate free ports for BLOODFS_UI=$val"
+      continue
+    fi
+    : > "$OUT_FILE"
+    : > "$ERR_FILE"
+    "$BIN" serve --data-dir memory --port "$api_port" --ui-port "$ui_port" > "$OUT_FILE" 2> "$ERR_FILE" &
+    SERVER_PID=$!
+    if ! wait_for_port "$api_port" "$SERVER_PID"; then
+      note_fail "server did not start with BLOODFS_UI=$val on API port $api_port (stderr: $(one_line "$(cat "$ERR_FILE")"))"
+    elif port_is_open "$ui_port"; then
+      note_fail "UI port $ui_port unexpectedly accepted connections with BLOODFS_UI=$val"
+    fi
+    stop_server
+  done
+  end_test
+}
+
+test_serve_too_new_data_dir() {
+  begin_test "serve on a too-new data dir (formatVersion 99) exits 3"
+  reset_env
+  local dir="$TMP_DIR/data-serve-too-new"
+  mkdir -p "$dir"
+  write_format "$dir/format.json" 99 bloodfs 9.9.9
+  local before
+  before="$(cat "$dir/format.json")"
+  local ports api_port
+  ports="$(alloc_ports)"
+  api_port="${ports%% *}"
+
+  run_bfs serve --data-dir "$dir" --port "$api_port" --no-ui
+  expect_rc 3
+  err_has "newer"
+  if [ "$(cat "$dir/format.json")" != "$before" ]; then
+    note_fail "serve modified format.json in too-new data dir"
+  fi
+  end_test
+}
+
+test_serve_unreadable_data_dir() {
+  begin_test "serve on an unreadable/corrupt format.json exits 1"
+  reset_env
+  local dir="$TMP_DIR/data-serve-unreadable"
+  mkdir -p "$dir"
+  printf 'this is not json\n' > "$dir/format.json"
+  local ports api_port
+  ports="$(alloc_ports)"
+  api_port="${ports%% *}"
+
+  run_bfs serve --data-dir "$dir" --port "$api_port" --no-ui
+  expect_rc 1
+  err_has "corrupt"
+  end_test
+}
+
+test_serve_data_dir_lock() {
+  begin_test "second concurrent serve on the same data dir exits 4"
+  reset_env
+  local dir="$TMP_DIR/data-serve-lock"
+  mkdir -p "$dir"
+  local ports port1 port2
+  ports="$(alloc_ports)"
+  port1="${ports%% *}"
+  port2="${ports#* }"
+  local lock1_out="$TMP_DIR/lock1.out"
+  local lock1_err="$TMP_DIR/lock1.err"
+  : > "$lock1_out"
+  : > "$lock1_err"
+  "$BIN" serve --data-dir "$dir" --port "$port1" --no-ui > "$lock1_out" 2> "$lock1_err" &
+  SERVER_PID=$!
+  if ! wait_for_port "$port1" "$SERVER_PID"; then
+    note_fail "first server did not start listening on port $port1 (stderr: $(one_line "$(cat "$lock1_err")"))"
+  else
+    run_bfs serve --data-dir "$dir" --port "$port2" --no-ui
+    expect_rc 4
+    err_has "locked"
+  fi
+  stop_server
+  end_test
+}
+
+test_serve_json_logs() {
+  begin_test "serve --log-format json emits valid JSONL including special chars in --data-dir"
+  reset_env
+  local dir="$TMP_DIR/data dir \"quoted\" \\slash"
+  mkdir -p "$dir"
+  local ports api_port
+  ports="$(alloc_ports)"
+  api_port="${ports%% *}"
+  : > "$OUT_FILE"
+  : > "$ERR_FILE"
+  "$BIN" serve --data-dir "$dir" --port "$api_port" --no-ui --log-format json > "$OUT_FILE" 2> "$ERR_FILE" &
+  SERVER_PID=$!
+  if ! wait_for_port "$api_port" "$SERVER_PID"; then
+    note_fail "server did not start listening on port $api_port (stderr: $(one_line "$(cat "$ERR_FILE")"))"
+    stop_server
+    end_test
+    return
+  fi
+
+  python3 - "$api_port" >/dev/null 2>&1 <<'PY' || true
+import http.client, sys
+conn = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=2)
+conn.request("GET", "/")
+resp = conn.getresponse()
+resp.read()
+conn.close()
+PY
+
+  stop_server
+
+  local py_err
+  if ! py_err="$(python3 - "$OUT_FILE" "$dir" "$api_port" 2>&1 <<'PY'
+import json, sys
+
+path, expected_dir, expected_port = sys.argv[1], sys.argv[2], int(sys.argv[3])
+raw = open(path, encoding="utf-8").read()
+lines = [l for l in raw.splitlines() if l.strip()]
+if not lines:
+    raise SystemExit("no JSONL lines emitted on stdout")
+
+objs = []
+for idx, line in enumerate(lines, 1):
+    try:
+        obj = json.loads(line)
+    except Exception as e:
+        raise SystemExit("line %d is invalid JSON: %s (%r)" % (idx, e, line[:160]))
+    if not isinstance(obj, dict):
+        raise SystemExit("line %d is not a JSON object: %r" % (idx, obj))
+    objs.append(obj)
+
+starts = [o for o in objs if o.get("event") == "server.starting"]
+if not starts:
+    raise SystemExit("missing server.starting event in %d JSONL line(s)" % len(objs))
+st = starts[0]
+if st.get("schema") != "bloodfs.log/v1":
+    raise SystemExit("unexpected startup schema: %r" % st.get("schema"))
+if st.get("dataDir") != expected_dir:
+    raise SystemExit("startup dataDir mismatch: got %r, expected %r" % (st.get("dataDir"), expected_dir))
+if st.get("port") != expected_port:
+    raise SystemExit("startup port mismatch: got %r, expected %r" % (st.get("port"), expected_port))
+if st.get("ui") is not False:
+    raise SystemExit("startup ui mismatch: got %r, expected False" % st.get("ui"))
+
+reqs = [o for o in objs if "requestId" in o]
+if not reqs:
+    raise SystemExit("missing request log entry in %d JSONL line(s)" % len(objs))
+r = reqs[0]
+if r.get("method") != "GET" or r.get("path") != "/" or not isinstance(r.get("status"), int):
+    raise SystemExit("unexpected request log entry: %r" % r)
+PY
+)"; then
+    note_fail "JSONL validation failed: $(one_line "$py_err")"
+  fi
+  end_test
+}
+
+# ---------------------------------------------------------------------------
 # run
 # ---------------------------------------------------------------------------
 
@@ -619,6 +888,13 @@ test_migrate_not_initialized
 test_migrate_ok_dir
 test_too_new_data_dir
 test_unreadable_data_dir
+test_serve_flag_and_env_errors
+test_serve_no_ui
+test_serve_env_ui_off
+test_serve_too_new_data_dir
+test_serve_unreadable_data_dir
+test_serve_data_dir_lock
+test_serve_json_logs
 
 printf '\n%d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 if [ "$FAIL_COUNT" -ne 0 ]; then

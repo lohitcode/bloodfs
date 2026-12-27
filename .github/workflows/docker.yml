@@ -19,37 +19,167 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  id-token: write
-  attestations: write
 
 env:
   BLOOD_VERSION: "0.0.24"
   IMAGE: ghcr.io/lohitcode/bloodfs
 
 jobs:
-  image:
-    name: buildx linux/amd64 + linux/arm64
+  build-pr:
+    name: build + smoke (linux/amd64)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (PR, no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: bloodfs:pr
+          build-args: |
+            BLOOD_VERSION=${{ env.BLOOD_VERSION }}
+          provenance: false
+          cache-from: type=gha,scope=amd64
+          cache-to: type=gha,mode=max,scope=amd64
+
+      - name: Smoke test image
+        run: |
+          set -euo pipefail
+          echo "Smoke testing bloodfs:pr"
+          docker run --rm bloodfs:pr version
+          docker run --rm bloodfs:pr version --json > /dev/null
+          docker run --rm bloodfs:pr doctor
+          docker run --rm bloodfs:pr help | grep -Fq serve
+
+  build:
+    name: build + push (${{ matrix.platform }})
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            slug: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            slug: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Docker metadata (tags + OCI labels)
+      - name: Docker metadata (OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.title=BloodFS
+            org.opencontainers.image.description=S3/R2-compatible object-storage emulator for local development and CI, written in Blood
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.source=https://github.com/lohitcode/bloodfs
+            org.opencontainers.image.url=https://github.com/lohitcode/bloodfs
+            org.opencontainers.image.vendor=BloodFS contributors
+            org.opencontainers.image.authors=BloodFS contributors
+            dev.bloodfs.blood.version=${{ env.BLOOD_VERSION }}
+            dev.bloodfs.data-format.max=1
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BLOOD_VERSION=${{ env.BLOOD_VERSION }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=${{ matrix.slug }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.slug }}
+
+      - name: Smoke test image (${{ matrix.platform }})
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          IMG="${IMAGE}@${DIGEST}"
+          echo "Smoke testing $IMG"
+          docker run --rm "$IMG" version
+          docker run --rm "$IMG" version --json > /dev/null
+          docker run --rm "$IMG" doctor
+          docker run --rm "$IMG" help | grep -Fq serve
+
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.slug }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: merge multi-arch manifest
+    if: github.event_name != 'pull_request'
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata (tags)
         id: meta
         uses: docker/metadata-action@v5
         with:
@@ -60,47 +190,31 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=ref,event=pr
-          labels: |
-            org.opencontainers.image.title=BloodFS
-            org.opencontainers.image.description=S3/R2-compatible object-storage emulator for local development and CI, written in Blood
-            org.opencontainers.image.licenses=Apache-2.0
-            org.opencontainers.image.source=https://github.com/lohitcode/bloodfs
-            org.opencontainers.image.url=https://github.com/lohitcode/bloodfs
-            org.opencontainers.image.vendor=BloodFS contributors
-            org.opencontainers.image.authors=BloodFS contributors
-            dev.bloodfs.blood.version=0.0.24
-            dev.bloodfs.data-format.max=1
 
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
-          push: ${{ github.event_name != 'pull_request' }}
-          load: ${{ github.event_name == 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            BLOOD_VERSION=${{ env.BLOOD_VERSION }}
-          sbom: true
-          provenance: mode=max
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Create and push manifest list
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag_args=()
+          while IFS= read -r t; do
+            [ -n "$t" ] && tag_args+=("-t" "$t")
+          done <<< "$TAGS"
+          refs=()
+          for f in /tmp/digests/*; do
+            refs+=("${IMAGE}@sha256:${f##*/}")
+          done
+          [ "${#refs[@]}" -gt 0 ] || { echo "::error::No image digests found to merge"; exit 1; }
+          [ "${#tag_args[@]}" -gt 0 ] || { echo "::error::No tags generated to apply"; exit 1; }
+          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "${tag_args[1]}"
 
       # Signing / attestation placeholders (see docs/RELEASE.md):
       # - uses: sigstore/cosign-installer@v3
-      # - run: cosign sign --yes ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+      # - run: cosign sign --yes ${{ env.IMAGE }}@<merged-digest>
       # - uses: actions/attest-build-provenance@v2
       #   with:
       #     subject-name: ${{ env.IMAGE }}
-      #     subject-digest: ${{ steps.build.outputs.digest }}
+      #     subject-digest: <merged-digest>
       #     push-to-registry: true
-
-      - name: Smoke test image
-        run: |
-          set -euo pipefail
-          IMG="$(printf '%s\n' "${{ steps.meta.outputs.tags }}" | head -n1)"
-          echo "Smoke testing $IMG"
-          docker run --rm "$IMG" version
-          docker run --rm "$IMG" version --json > /dev/null
-          docker run --rm "$IMG" help > /dev/null

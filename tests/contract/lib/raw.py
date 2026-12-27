@@ -56,11 +56,13 @@ def _canonical_query(raw_query, exclude_signature=False):
         if not item:
             continue
         if "=" in item:
-            name, value = item.split("=", 1)
+            raw_name, raw_value = item.split("=", 1)
         else:
-            name, value = item, ""
+            raw_name, raw_value = item, ""
+        name = urllib.parse.quote(urllib.parse.unquote_to_bytes(raw_name), safe="-_.~")
         if exclude_signature and name == "X-Amz-Signature":
             continue
+        value = urllib.parse.quote(urllib.parse.unquote_to_bytes(raw_value), safe="-_.~")
         pairs.append((name, value))
     pairs.sort()
     return "&".join("%s=%s" % (n, v) for n, v in pairs)

@@ -4,15 +4,35 @@
 /// ETag derivation and multipart object assembly rules.
 namespace core
 
+priv fn is_ascii_hex_32(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for b in std.bytes.of_str(s) {
+        let ok: bool = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
 /// Multipart ETag: `md5(concat(raw 16-byte MD5 of each part))-<partCount>`.
-pub fn multipart_etag(part_md5_hex: Vec<str>) -> str {
+/// Returns `None` when `part_md5_hex` is empty or any entry is not a valid 32-char hex MD5
+/// decoding to exactly 16 raw bytes.
+pub fn multipart_etag_checked(part_md5_hex: Vec<str>) -> Option<str> {
+    if part_md5_hex.is_empty() { return .None }
     let cat: std.bytes.Bytes = std.bytes.Bytes.with_capacity(part_md5_hex.len() * 16)
     for h in part_md5_hex {
-        let raw: Vec<u8> = try { std.enc.hex_decode_vec(h)? } catch { _ => [] }
-        if raw.len() == 16 { cat.push_bytes(raw.view_of()) }
+        if !is_ascii_hex_32(h.clone()) { return .None }
+        let raw: Vec<u8> = try { std.enc.hex_decode_vec(h)? } catch { _ => return .None }
+        if raw.len() != 16 { return .None }
+        cat.push_bytes(raw.view_of())
     }
     let digest: [u8; 16] = std.crypto.md5(cat.view_of())
-    "${std.enc.hex_str(digest)}-${part_md5_hex.len()}"
+    .Some("${std.enc.hex_str(digest)}-${part_md5_hex.len()}")
+}
+
+/// Multipart ETag: `md5(concat(raw 16-byte MD5 of each part))-<partCount>`.
+/// Returns empty string on invalid input; prefer `multipart_etag_checked` for `Option<str>`.
+pub fn multipart_etag(part_md5_hex: Vec<str>) -> str {
+    multipart_etag_checked(part_md5_hex) ?? ""
 }
 
 /// Minimum part size for non-final multipart parts (both s3 and r2 profiles): 5 MiB.

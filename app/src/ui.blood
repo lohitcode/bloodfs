@@ -101,7 +101,9 @@ pub struct UiStateResponse {
     pub dataDir: str,
     pub dataMode: str,
     pub accessKey: str,
-    pub secretKey: str,
+    pub secretKeyMasked: str,
+    pub hasSecretKey: bool,
+    pub secretKeyIsDefault: bool,
     pub maxBody: u64,
     pub metadataLimit: u64,
     pub presignMaxExpires: u64,
@@ -147,6 +149,10 @@ pub struct UiObjectItem {
     pub etag: str,
     pub lastModified: str,
     pub lastModifiedEpoch: i64,
+    pub createdAt: str,
+    pub createdEpoch: i64,
+    pub contentType: str,
+    pub partCount: u64,
     pub storageClass: str,
 }
 
@@ -177,6 +183,8 @@ pub struct UiObjectDetail {
     pub contentType: str,
     pub lastModified: str,
     pub lastModifiedEpoch: i64,
+    pub createdAt: str,
+    pub createdEpoch: i64,
     pub storageClass: str,
     pub partCount: u64,
     pub checksumType: str,
@@ -231,9 +239,31 @@ pub struct UiCorsSaved {
 }
 
 @derive(std.Json)
+pub struct UiCredentialsRevealResponse {
+    pub secretKey: str,
+}
+
+@derive(std.Json)
+pub struct UiLogEntry {
+    pub seq: u64,
+    pub time: str,
+    pub requestId: str,
+    pub method: str,
+    pub path: str,
+    pub status: u16,
+    pub bytesSent: u64,
+    pub durationMs: u64,
+    pub errorCode: str,
+    pub bucket: str,
+    pub op: str,
+    pub category: str,
+    pub hasDiag: bool,
+}
+
+@derive(std.Json)
 pub struct UiLogsResponse {
     pub latestSeq: u64,
-    pub entries: Vec<LogEntry>,
+    pub entries: Vec<UiLogEntry>,
     pub requests: u64,
     pub bytesIn: u64,
     pub bytesOut: u64,
@@ -241,6 +271,28 @@ pub struct UiLogsResponse {
     pub startedAtEpoch: i64,
     pub ringCapacity: u64,
     pub gap: bool,
+}
+
+@derive(std.Json)
+pub struct UiUploadItem {
+    pub bucket: str,
+    pub key: str,
+    pub uploadId: str,
+    pub initiated: str,
+    pub initiatedEpoch: i64,
+    pub partCount: u64,
+    pub bytes: u64,
+}
+
+@derive(std.Json)
+pub struct UiUploadsResponse {
+    pub uploads: Vec<UiUploadItem>,
+}
+
+@derive(std.Json)
+pub struct UiAbortUploadResponse {
+    pub ok: bool,
+    pub aborted: bool,
 }
 
 @derive(std.Json)
@@ -295,11 +347,13 @@ fn write_ui_response(mut tx: std.bytes.Bytes, r: Resp, date: [u8], close: bool, 
     tx.push_str("Referrer-Policy: no-referrer\r\n")
     tx.push_str("X-Frame-Options: DENY\r\n")
     tx.push_str("Cache-Control: no-store\r\n")
+    tx.push_str("Cross-Origin-Resource-Policy: same-origin\r\n")
+    tx.push_str("Cross-Origin-Opener-Policy: same-origin\r\n")
     let has_csp: bool = false
     let has_ct: bool = false
     for h in r.headers {
         let lower: str = core.ascii_lower(h.name.clone())
-        if lower == "content-length" || lower == "connection" || lower == "date" || lower == "server" || lower == "x-content-type-options" || lower == "referrer-policy" || lower == "x-frame-options" || lower == "cache-control" {
+        if lower == "content-length" || lower == "connection" || lower == "date" || lower == "server" || lower == "x-content-type-options" || lower == "referrer-policy" || lower == "x-frame-options" || lower == "cache-control" || lower == "cross-origin-resource-policy" || lower == "cross-origin-opener-policy" {
             continue
         }
         if lower == "content-security-policy" { has_csp = true }
@@ -376,25 +430,46 @@ pub fn ui_host_name(host: str) -> str {
     h
 }
 
-/// Host-header allowlist against DNS rebinding: loopback names are always accepted, the configured
-/// API host is accepted when it is a concrete name, and `0.0.0.0` (explicitly exposed) allows any.
+/// Host-header allowlist against DNS rebinding: empty Host is always refused; loopback names
+/// (`127.0.0.1`, `localhost`, `[::1]`, `::1`, `0.0.0.0`) and the exact configured
+/// `public_endpoint` host (or non-wildcard `cfg.host`) are accepted.
 pub fn ui_host_allowed(cfg: Config, host: str) -> bool {
     let name: str = ui_host_name(host.clone())
-    if name.is_empty() { return cfg.host == "0.0.0.0" }
-    if name == "127.0.0.1" || name == "localhost" || name == "[::1]" || name == "::1" { return true }
-    if cfg.host == "0.0.0.0" { return true }
-    name == core.ascii_lower(cfg.host.trim())
+    if name.is_empty() { return false }
+    if name == "127.0.0.1" || name == "localhost" || name == "[::1]" || name == "::1" || name == "0.0.0.0" {
+        return true
+    }
+    let pub_host: str = core.ascii_lower(public_endpoint_host(cfg.public_endpoint.clone()))
+    if !pub_host.is_empty() && name == pub_host {
+        return true
+    }
+    if cfg.host != "0.0.0.0" && name == core.ascii_lower(cfg.host.trim()) {
+        return true
+    }
+    false
 }
 
-/// CSRF guard for state-changing console requests: a browser Origin must match the Host, and
-/// Sec-Fetch-Site may not be cross-site. Requests without Origin (curl, same-origin fetches that
-/// omit it) pass.
+/// CSRF guard for state-changing console requests: Sec-Fetch-Site must be `same-origin` or `none`
+/// when present (rejecting `cross-site` and `same-site`), and a browser Origin must match the Host
+/// over `http://` or `https://`. Requests without Origin (curl, same-origin fetches that omit it)
+/// pass this check and are still subject to the `X-BloodFS-CSRF` token check.
 pub fn ui_same_origin(headers: Vec<core.Header>, host: str) -> bool {
-    let sfs: str = core.ascii_lower(core.header_get(headers.clone(), "sec-fetch-site") ?? "")
-    if sfs == "cross-site" { return false }
+    let sfs: str = core.ascii_lower(core.header_get(headers.clone(), "sec-fetch-site") ?? "").trim().clone()
+    if !sfs.is_empty() && sfs != "same-origin" && sfs != "none" { return false }
     let origin: str = core.header_get(headers, "origin") ?? ""
     if origin.is_empty() { return true }
-    core.ascii_lower(origin.trim()) == "http://${core.ascii_lower(host.trim())}"
+    let norm_origin: str = core.ascii_lower(origin.trim())
+    let norm_host: str = core.ascii_lower(host.trim())
+    norm_origin == "http://${norm_host}" || norm_origin == "https://${norm_host}"
+}
+
+/// Constant-time CSRF token check for mutating `/api/*` requests. When `expected_token` is empty
+/// (pure unit tests with `new_state`), the check is skipped.
+pub fn ui_csrf_allowed(headers: Vec<core.Header>, expected_token: str) -> bool {
+    if expected_token.is_empty() { return true }
+    let provided: str = core.header_get(headers, "x-bloodfs-csrf") ?? ""
+    if provided.is_empty() { return false }
+    constant_time_str_eq(provided.trim().clone(), expected_token)
 }
 
 // ---------------------------------------------------------------- route entry
@@ -414,7 +489,10 @@ fn ui_route(cfg: Config, shared_box: view std.sync.Shared<std.sync.Mutex<ServerS
 
     // Static console shell and embedded assets.
     if raw_path == "/" || raw_path == "/index.html" {
-        if method == "GET" || method == "HEAD" { return ui_html(200, render_app_page(cfg.clone())) }
+        if method == "GET" || method == "HEAD" {
+            let csrf: str = std.sync.Shared.with_mutex<ServerState, str>(shared_box, { mut st => st.csrf_token.clone() })
+            return ui_html(200, render_app_page_with_csrf(cfg.clone(), csrf))
+        }
         return ui_method_not_allowed("GET, HEAD".clone(), false)
     }
     if raw_path == "/assets/app.css" {
@@ -436,17 +514,26 @@ fn ui_route(cfg: Config, shared_box: view std.sync.Shared<std.sync.Mutex<ServerS
 
     if raw_path.starts_with("/api/") {
         if method == "HEAD" { return ui_method_not_allowed("GET".clone(), true) }
-        return std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st => ui_api_locked(cfg.clone(), mut st, method.clone(), raw_path.clone(), raw_query.clone(), body, now) })
+        return std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st => ui_api_locked(cfg.clone(), mut st, method.clone(), raw_path.clone(), raw_query.clone(), headers.clone(), body, now) })
     }
 
     ui_html(404, render_not_found_page())
 }
 
 /// Handles one /api/* request while the shared server-state mutex is held.
-fn ui_api_locked(cfg: Config, mut st: ServerState, method: str, path: str, query: str, body: [u8], now: i64) -> Resp needs { std.sys.Fs } {
+fn ui_api_locked(cfg: Config, mut st: ServerState, method: str, path: str, query: str, headers: Vec<core.Header>, body: [u8], now: i64) -> Resp needs { std.sys.Fs } {
+    if method == "POST" || method == "PUT" || method == "DELETE" || method == "PATCH" {
+        if !ui_csrf_allowed(headers, st.csrf_token.clone()) {
+            return ui_json_error(403, "Forbidden: missing or invalid X-BloodFS-CSRF token.".clone())
+        }
+    }
     if path == "/api/state" {
         if method == "GET" { return ui_state(cfg, st) }
         return ui_method_not_allowed("GET".clone(), true)
+    }
+    if path == "/api/credentials/reveal" {
+        if method == "POST" { return ui_credentials_reveal(cfg) }
+        return ui_method_not_allowed("POST".clone(), true)
     }
     if path == "/api/buckets" {
         if method == "GET" { return ui_buckets(st) }
@@ -485,6 +572,15 @@ fn ui_api_locked(cfg: Config, mut st: ServerState, method: str, path: str, query
     if path == "/api/logs" {
         if method == "GET" { return ui_logs(st, query) }
         return ui_method_not_allowed("GET".clone(), true)
+    }
+    if path == "/api/sigv4-diff" {
+        if method == "GET" { return ui_sigv4_diff(st, query) }
+        return ui_method_not_allowed("GET".clone(), true)
+    }
+    if path == "/api/uploads" {
+        if method == "GET" { return ui_list_uploads(st, query) }
+        if method == "DELETE" { return ui_abort_upload(mut st, query) }
+        return ui_method_not_allowed("GET, DELETE".clone(), true)
     }
     if path == "/api/presign" {
         if method == "GET" { return ui_presign(cfg, query, now) }
@@ -537,7 +633,9 @@ fn ui_state(cfg: Config, st: ServerState) -> Resp {
         dataDir: data_dir,
         dataMode: data_mode,
         accessKey: cfg.access_key.clone(),
-        secretKey: cfg.secret_key.clone(),
+        secretKeyMasked: "••••••••••••".clone(),
+        hasSecretKey: !cfg.secret_key.is_empty(),
+        secretKeyIsDefault: cfg.secret_key == DEFAULT_SECRET_KEY,
         maxBody: cfg.max_body,
         metadataLimit: core.max_metadata_bytes(cfg.profile),
         presignMaxExpires: core.presign_max_expires(cfg.profile),
@@ -555,6 +653,10 @@ fn ui_state(cfg: Config, st: ServerState) -> Resp {
         startedAtEpoch: st.startedAt,
     }
     ui_json(200, info)
+}
+
+fn ui_credentials_reveal(cfg: Config) -> Resp {
+    ui_json(200, UiCredentialsRevealResponse { secretKey: cfg.secret_key.clone() })
 }
 
 pub fn ui_vec_contains(items: Vec<str>, needle: str) -> bool {
@@ -635,12 +737,18 @@ pub fn ui_shape_listing(entries: Vec<core.ListEntry>, prefix: str, delimiter: st
             }
         }
         if is_object {
+            let ct: str = "application/octet-stream".clone()
+            let cr: i64 = e.last_modified
             objects.push(UiObjectItem {
                 key: e.key.clone(),
                 size: e.size,
                 etag: e.etag.clone(),
                 lastModified: core.iso8601(e.last_modified),
                 lastModifiedEpoch: e.last_modified,
+                createdAt: core.iso8601(cr),
+                createdEpoch: cr,
+                contentType: ct,
+                partCount: 0,
                 storageClass: e.storage_class.clone(),
             })
             seen += 1
@@ -658,7 +766,27 @@ fn ui_list_objects(st: ServerState, query: str) -> Resp {
     let prefix: str = core.query_get(query.clone(), "prefix") ?? ""
     let delimiter: str = core.query_get(query.clone(), "delimiter") ?? ""
     let entries: Vec<core.ListEntry> = store.list_entries(st.store, bucket.clone(), prefix.clone())
-    let (prefixes, objects, truncated) = ui_shape_listing(entries, prefix.clone(), delimiter.clone())
+    let (prefixes, raw_objects, truncated) = ui_shape_listing(entries, prefix.clone(), delimiter.clone())
+    let objects: Vec<UiObjectItem> = []
+    for item in raw_objects {
+        if store.get_object(st.store, bucket.clone(), item.key.clone()) is .Some(m) {
+            let cr: i64 = if m.created_at > 0 { m.created_at } else { m.last_modified }
+            objects.push(UiObjectItem {
+                key: item.key.clone(),
+                size: item.size,
+                etag: item.etag.clone(),
+                lastModified: item.lastModified.clone(),
+                lastModifiedEpoch: item.lastModifiedEpoch,
+                createdAt: core.iso8601(cr),
+                createdEpoch: cr,
+                contentType: m.content_type.clone(),
+                partCount: m.part_count,
+                storageClass: item.storageClass.clone(),
+            })
+        } else {
+            objects.push(item.clone())
+        }
+    }
     ui_json(200, UiObjectsResponse {
         bucket: bucket.clone(),
         prefix: prefix.clone(),
@@ -681,8 +809,8 @@ pub fn ui_mime_base(content_type: str) -> str {
 /// Inline preview classification: "text", "image" or "" (no inline preview).
 pub fn ui_preview_kind(content_type: str) -> str {
     let mime: str = ui_mime_base(content_type.clone())
-    if mime.starts_with("image/") {
-        if mime == "image/svg+xml" { return "text".clone() }
+    if mime == "image/svg+xml" { return "text".clone() }
+    if mime == "image/png" || mime == "image/jpeg" || mime == "image/gif" || mime == "image/webp" || mime == "image/avif" || mime == "image/bmp" || mime == "image/x-icon" {
         return "image".clone()
     }
     if mime.starts_with("text/") { return "text".clone() }
@@ -731,6 +859,7 @@ fn ui_object_detail(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs 
             }
         }
     }
+    let created_epoch: i64 = if meta.created_at > 0 { meta.created_at } else { meta.last_modified }
     let detail: UiObjectDetail = UiObjectDetail {
         bucket: bucket.clone(),
         key: key.clone(),
@@ -739,6 +868,8 @@ fn ui_object_detail(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs 
         contentType: meta.content_type.clone(),
         lastModified: core.iso8601(meta.last_modified),
         lastModifiedEpoch: meta.last_modified,
+        createdAt: core.iso8601(created_epoch),
+        createdEpoch: created_epoch,
         storageClass: meta.storage_class.clone(),
         partCount: meta.part_count,
         checksumType: meta.checksum_type.clone(),
@@ -751,12 +882,14 @@ fn ui_object_detail(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs 
     ui_json(200, detail)
 }
 
-/// Strips control characters (header injection) and caps the stored Content-Type length.
+/// Truncates at the first CR/LF (header injection guard), strips control characters and caps the
+/// stored Content-Type length.
 pub fn ui_clean_content_type(raw: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
     let bytes: Vec<u8> = std.bytes.of_str(raw)
     let count: u64 = 0
     for b in bytes {
+        if b == '\r' || b == '\n' { break }
         if count >= 128 { break }
         if b >= 0x20 && b != 0x7F {
             out.push_byte(b)
@@ -1004,15 +1137,50 @@ fn ui_cors_delete(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs } 
     ui_json(200, UiOk { ok: true })
 }
 
-// ---------------------------------------------------------------- /api/logs
+// ---------------------------------------------------------------- /api/logs, /api/sigv4-diff, /api/uploads
+
+fn ui_is_hex(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        let ok: bool = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
 
 fn ui_logs(st: ServerState, query: str) -> Resp {
     let since_raw: str = core.query_get(query.clone(), "since") ?? "0"
     let since: u64 = try { std.num.parse_u64(since_raw.trim())? } catch { _ => 0 }
-    let entries: Vec<LogEntry> = []
-    for e in st.logs {
+    let ordered: Vec<LogEntry> = ordered_logs(st)
+    let entries: Vec<UiLogEntry> = []
+    for e in ordered {
         if e.seq >= since {
-            entries.push(e.clone())
+            let bucket: str = "".clone()
+            let op: str = "".clone()
+            let category: str = "".clone()
+            let has_diag: bool = false
+            if find_ui_log_meta(st, e.seq) is .Some(m) {
+                bucket = m.bucket.clone()
+                op = m.op.clone()
+                category = m.category.clone()
+                has_diag = m.has_diag
+            }
+            entries.push(UiLogEntry {
+                seq: e.seq,
+                time: e.time.clone(),
+                requestId: e.requestId.clone(),
+                method: e.method.clone(),
+                path: e.path.clone(),
+                status: e.status,
+                bytesSent: e.bytesSent,
+                durationMs: e.durationMs,
+                errorCode: e.errorCode.clone(),
+                bucket: bucket,
+                op: op,
+                category: category,
+                hasDiag: has_diag,
+            })
         }
     }
     let oldest: u64 = 0
@@ -1030,6 +1198,83 @@ fn ui_logs(st: ServerState, query: str) -> Resp {
         ringCapacity: LOG_RING_CAPACITY,
         gap: gap,
     })
+}
+
+pub fn ui_sigv4_diff(st: ServerState, query: str) -> Resp {
+    let rid: str = core.query_get(query.clone(), "requestId") ?? ""
+    if !ui_is_hex(rid.clone()) {
+        return ui_json_error(400, "invalid or missing query parameter: requestId (expected hex)".clone())
+    }
+    let .Some(diag) = find_sigv4_diag(st, rid.clone()) else {
+        return ui_json_error(404, "No SigV4 diagnostic record found for requestId (it may have been evicted from the ring).".clone())
+    }
+    ui_json(200, diag)
+}
+
+fn ui_upload_bytes(u: core.UploadMeta) -> u64 {
+    let total: u64 = 0
+    for p in u.parts {
+        total += p.size
+    }
+    total
+}
+
+fn ui_push_upload_item(mut out: Vec<UiUploadItem>, u: core.UploadMeta) {
+    out.push(UiUploadItem {
+        bucket: u.bucket.clone(),
+        key: u.key.clone(),
+        uploadId: u.upload_id.clone(),
+        initiated: core.iso8601(u.initiated),
+        initiatedEpoch: u.initiated,
+        partCount: u.parts.len(),
+        bytes: ui_upload_bytes(u.clone()),
+    })
+}
+
+pub fn ui_list_uploads(st: ServerState, query: str) -> Resp {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    let out: Vec<UiUploadItem> = []
+    if !bucket.is_empty() {
+        if !store.bucket_exists(st.store, bucket.clone()) {
+            return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+        }
+        let uploads: Vec<core.UploadMeta> = store.list_uploads(st.store, bucket.clone())
+        for u in uploads {
+            ui_push_upload_item(mut out, u)
+        }
+    } else {
+        let buckets: Vec<core.BucketMeta> = store.list_buckets(st.store)
+        for b in buckets {
+            let uploads: Vec<core.UploadMeta> = store.list_uploads(st.store, b.name.clone())
+            for u in uploads {
+                ui_push_upload_item(mut out, u)
+            }
+        }
+    }
+    ui_json(200, UiUploadsResponse { uploads: out })
+}
+
+pub fn ui_abort_upload(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs } {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    let key: str = core.query_get(query.clone(), "key") ?? ""
+    let upload_id_val: str = core.query_get(query.clone(), "uploadId") ?? ""
+    if bucket.is_empty() || key.is_empty() || upload_id_val.is_empty() {
+        return ui_json_error(400, "missing query parameter: bucket, key and uploadId are required".clone())
+    }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let .Some(u) = store.get_upload(st.store, bucket.clone(), upload_id_val.clone()) else {
+        return ui_json_error(404, "NoSuchUpload: the specified multipart upload does not exist.".clone())
+    }
+    if u.key != key {
+        return ui_json_error(404, "NoSuchUpload: the specified key does not match this uploadId.".clone())
+    }
+    let aborted: bool = store.drop_upload(mut st.store, bucket.clone(), upload_id_val.clone())
+    if !aborted {
+        return ui_json_error(500, "InternalError: could not abort the multipart upload.".clone())
+    }
+    ui_json(200, UiAbortUploadResponse { ok: true, aborted: true })
 }
 
 // ---------------------------------------------------------------- /api/presign
@@ -1080,6 +1325,16 @@ pub fn build_presign_url(access_key: str, secret_key: str, region_name: str, hos
     }
 }
 
+pub fn ui_valid_presign_host(raw: str) -> bool {
+    if raw.is_empty() || raw.len() > 255 { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(raw)
+    for b in bytes {
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == ':' || b == '[' || b == ']' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
 fn ui_presign(cfg: Config, query: str, now: i64) -> Resp {
     let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
     let key: str = core.query_get(query.clone(), "key") ?? ""
@@ -1104,7 +1359,21 @@ fn ui_presign(cfg: Config, query: str, now: i64) -> Resp {
         }
         .None => UI_PRESIGN_DEFAULT_EXPIRES,
     }
-    let host: str = "127.0.0.1:${cfg.port}"
+    let pub_auth: str = public_endpoint_authority(cfg.public_endpoint.clone())
+    let default_host: str = if !pub_auth.is_empty() { pub_auth } else { "${ui_endpoint_host(cfg.clone())}:${cfg.port}" }
+    let host: str = match core.query_get(query.clone(), "host") {
+        .Some(h) => {
+            let t: str = h.trim().clone()
+            if t.is_empty() {
+                default_host
+            } else if ui_valid_presign_host(t.clone()) {
+                t
+            } else {
+                return ui_json_error(400, "invalid host parameter: only [A-Za-z0-9._:[]-]+ characters are allowed".clone())
+            }
+        }
+        .None => default_host,
+    }
     let region_name: str = core.effective_region(cfg.profile, cfg.signing_region.clone())
     ui_json(200, build_presign_url(cfg.access_key.clone(), cfg.secret_key.clone(), region_name, host, bucket.clone(), key.clone(), method.clone(), expires, now))
 }

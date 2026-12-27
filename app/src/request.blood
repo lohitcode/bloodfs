@@ -46,11 +46,16 @@ pub fn parse_header_lines(block: str) -> Vec<core.Header> {
     out
 }
 
-/// Lower-cased host without port and trailing dot.
+/// Lower-cased host without port and trailing dot. Handles bracketed IPv6 hosts (`[::1]:9000` -> `[::1]`).
 pub fn clean_host(value: str) -> str {
     let v: str = core.ascii_lower(value.trim())
     let out: str = v.clone()
-    if !v.starts_with("[") {
+    if v.starts_with("[") {
+        let rb: Option<u64> = try { .Some(v.find("]")?) } catch { _ => .None }
+        if rb is .Some(at) {
+            out = v[0..at + 1].clone()
+        }
+    } else {
         let colon: Option<u64> = try { .Some(v.find(":")?) } catch { _ => .None }
         if colon is .Some(at) { out = v[0..at].clone() }
     }
@@ -58,16 +63,35 @@ pub fn clean_host(value: str) -> str {
     out
 }
 
+fn match_vhost_bucket(host: str, public_endpoint: str) -> str {
+    if host.ends_with(".localhost") && host.len() > 10 {
+        return host[0..host.len - 10].clone()
+    }
+    let pub_host: str = public_endpoint_host(public_endpoint)
+    if !pub_host.is_empty() && !pub_host.starts_with("[") {
+        let suffix: str = ".$pub_host"
+        if host.ends_with(suffix.clone()) && host.len() > suffix.len() {
+            return host[0..host.len - suffix.len()].clone()
+        }
+    }
+    "".clone()
+}
+
 pub fn parse_request(method: str, target: str, header_block: str, raw_body: [u8]) -> Req {
+    parse_request_with_endpoint(method, target, header_block, raw_body, "")
+}
+
+pub fn parse_request_with_endpoint(method: str, target: str, header_block: str, raw_body: [u8], public_endpoint: str) -> Req {
     let headers: Vec<core.Header> = parse_header_lines(header_block)
     let (raw_path, raw_query) = core.split_target(target)
     let decoded: str = core.percent_decode(raw_path)
     let host: str = clean_host(core.header_get(headers, "host") ?? "")
-    let virtual_host: bool = host.ends_with(".localhost") && host.len() > 10
+    let vhost_bucket: str = match_vhost_bucket(host, public_endpoint)
+    let virtual_host: bool = !vhost_bucket.is_empty()
     let bucket: str = ""
     let key: str = ""
     if virtual_host {
-        bucket = host[0..host.len - 10].clone()
+        bucket = vhost_bucket
         if decoded.starts_with("/") {
             key = decoded[1..decoded.len].clone()
         } else {
@@ -88,7 +112,7 @@ pub fn parse_request(method: str, target: str, header_block: str, raw_body: [u8]
     let ce_raw: str = core.header_get(headers, "content-encoding") ?? ""
     let content_encoding: str = strip_header_token(ce_raw, "aws-chunked")
     let was_chunked: bool = header_token_contains(ce_raw, "aws-chunked")
-    let body: Vec<u8> = copy_slice(raw_body)
+    let body: Vec<u8> = []
     let trailers: Vec<core.Header> = []
     let decode_ok: bool = true
     if was_chunked {
@@ -96,11 +120,16 @@ pub fn parse_request(method: str, target: str, header_block: str, raw_body: [u8]
         body = res.body
         trailers = res.trailers
         decode_ok = res.ok
+    } else {
+        body = copy_slice(raw_body)
     }
     if decode_ok {
         if core.header_get(headers, "x-amz-decoded-content-length") is .Some(v) {
-            let want: u64 = try { std.num.parse_u64(v.trim())? } catch { _ => 0 }
-            if want != body.len() { decode_ok = false }
+            if parse_strict_u64(v.trim()) is .Some(want) {
+                if want != body.len() { decode_ok = false }
+            } else {
+                decode_ok = false
+            }
         }
     }
     Req {

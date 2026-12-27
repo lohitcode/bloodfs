@@ -6,76 +6,149 @@
 namespace bloodfs
 
 pub fn authenticate(cfg: Config, req: Req, now: i64) -> Option<core.S3Error> {
-    if req.method == "OPTIONS" { return .None }
-    if core.header_get(req.headers, "authorization") is .Some(h) {
-        return authenticate_header(cfg, req, now, h)
-    }
-    if core.query_has(req.raw_query, "X-Amz-Algorithm") {
-        return authenticate_presign(cfg, req, now)
-    }
-    .Some(core.err_access_denied("Access Denied"))
+    let (err, _diag) = authenticate_with_diag(cfg, req, "".clone(), now)
+    err
 }
 
-fn authenticate_header(cfg: Config, req: Req, now: i64, auth_value: str) -> Option<core.S3Error> {
+/// Authenticates an S3 request and, on signature/credential failure, returns a UI-only
+/// `SigV4Diag` snapshot (never persisted, never logged to stdout, never contains `secret_key`).
+pub fn authenticate_with_diag(cfg: Config, req: Req, req_id: str, now: i64) -> (Option<core.S3Error>, Option<SigV4Diag>) {
+    if req.method == "OPTIONS" { return (.None, .None) }
+    if core.header_get(req.headers, "authorization") is .Some(h) {
+        return authenticate_header(cfg, req, req_id, now, h)
+    }
+    if core.query_has(req.raw_query, "X-Amz-Algorithm") {
+        return authenticate_presign(cfg, req, req_id, now)
+    }
+    (.Some(core.err_access_denied("Access Denied")), .None)
+}
+
+fn make_sigv4_diag(req_id: str, mode: str, ak_ok: bool, r#region: str, expected_region: str, amz_date: str, scope: str, signed_headers: Vec<str>, payload_hash: str, cquery: str, creq: str, sts: str, expected_sig: str, provided_sig: str, reason: str) -> Option<SigV4Diag> {
+    .Some(SigV4Diag {
+        requestId: req_id.clone(),
+        mode: mode.clone(),
+        accessKeyMatched: ak_ok,
+        r#region: r#region.clone(),
+        expectedRegion: expected_region.clone(),
+        amzDate: amz_date.clone(),
+        scope: scope.clone(),
+        signedHeaders: signed_headers.clone(),
+        payloadHash: payload_hash.clone(),
+        canonicalQuery: cquery.clone(),
+        canonicalRequest: creq.clone(),
+        stringToSign: sts.clone(),
+        expectedSignature: expected_sig.clone(),
+        providedSignature: provided_sig.clone(),
+        reason: reason.clone(),
+    })
+}
+
+fn authenticate_header(cfg: Config, req: Req, req_id: str, now: i64, auth_value: str) -> (Option<core.S3Error>, Option<SigV4Diag>) {
     let trimmed: str = auth_value.trim()
     if trimmed.starts_with("AWS ") {
-        return .Some(core.err_invalid_request("Please use AWS4-HMAC-SHA256."))
+        return (.Some(core.err_invalid_request("Please use AWS4-HMAC-SHA256.")), .None)
     }
     let .Some(auth) = core.parse_authorization(auth_value) else {
-        return .Some(core.err_auth_header_malformed("The authorization header is malformed."))
+        return (.Some(core.err_auth_header_malformed("The authorization header is malformed.")), .None)
     }
-    if auth.access_key != cfg.access_key { return .Some(core.err_invalid_access_key()) }
-    if auth.service != "s3" { return .Some(core.err_signature_mismatch()) }
+    let expected_region: str = core.effective_region(cfg.profile, cfg.signing_region)
+    if !constant_time_str_eq(auth.access_key.clone(), cfg.access_key.clone()) {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "header", false, auth.region_name.clone(), expected_region, core.header_get(req.headers, "x-amz-date") ?? "", core.credential_scope(auth.date.clone(), auth.region_name.clone(), auth.service.clone()), auth.signed_headers.clone(), "", "", "", "", "", auth.signature.clone(), "InvalidAccessKeyId")
+        return (.Some(core.err_invalid_access_key()), diag)
+    }
+    if auth.service != "s3" {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "header", true, auth.region_name.clone(), expected_region, core.header_get(req.headers, "x-amz-date") ?? "", core.credential_scope(auth.date.clone(), auth.region_name.clone(), auth.service.clone()), auth.signed_headers.clone(), "", "", "", "", "", auth.signature.clone(), "InvalidService")
+        return (.Some(core.err_signature_mismatch()), diag)
+    }
     if !core.region_accepted(cfg.profile, cfg.signing_region, auth.region_name.clone()) {
-        let expected: str = core.effective_region(cfg.profile, cfg.signing_region)
-        return .Some(core.err_auth_header_malformed("The authorization header is malformed; the region '${auth.region_name}' is wrong; expecting '$expected'"))
+        return (.Some(core.err_auth_header_malformed("The authorization header is malformed; the region '${auth.region_name}' is wrong; expecting '$expected_region'")), .None)
     }
     let .Some(amz_date) = core.header_get(req.headers, "x-amz-date") else {
-        return .Some(core.err_auth_header_malformed("The authorization header is malformed; missing x-amz-date."))
+        return (.Some(core.err_auth_header_malformed("The authorization header is malformed; missing x-amz-date.")), .None)
     }
     let .Some(ts) = core.parse_amz_date(amz_date) else {
-        return .Some(core.err_auth_header_malformed("The x-amz-date header is malformed."))
+        return (.Some(core.err_auth_header_malformed("The x-amz-date header is malformed.")), .None)
     }
     if amz_date.len() >= 8 && auth.date != amz_date[0..8] {
-        return .Some(core.err_auth_header_malformed("The authorization header is malformed; the date in the credential scope does not match x-amz-date."))
+        return (.Some(core.err_auth_header_malformed("The authorization header is malformed; the date in the credential scope does not match x-amz-date.")), .None)
     }
-    if abs_i64(now - ts) > cfg.skew_seconds { return .Some(core.err_request_time_skewed()) }
-    if !contains_str(auth.signed_headers, "host") { return .Some(core.err_signature_mismatch()) }
+    if abs_i64(now - ts) > cfg.skew_seconds {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "header", true, auth.region_name.clone(), expected_region, amz_date.clone(), core.credential_scope(auth.date.clone(), auth.region_name.clone(), auth.service.clone()), auth.signed_headers.clone(), "", "", "", "", "", auth.signature.clone(), "RequestTimeTooSkewed")
+        return (.Some(core.err_request_time_skewed()), diag)
+    }
+    if !contains_str(auth.signed_headers, "host") {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "header", true, auth.region_name.clone(), expected_region, amz_date.clone(), core.credential_scope(auth.date.clone(), auth.region_name.clone(), auth.service.clone()), auth.signed_headers.clone(), "", "", "", "", "", auth.signature.clone(), "MissingHostSignedHeader")
+        return (.Some(core.err_signature_mismatch()), diag)
+    }
     let payload_lit: Option<str> = core.header_get(req.headers, "x-amz-content-sha256")
     let payload_hash: str = if payload_lit is .Some(v) { v.clone() } else { core.sha256_hex(req.body.view_of()) }
-    // Verify a literal SHA-256 payload hash when present (special literals are signed as-is).
+    // Verify a literal 64-hex SHA-256 payload hash or allowlist known SigV4 payload literals.
     if payload_lit is .Some(v) {
         if v.len() == 64 {
             let actual: str = core.sha256_hex(req.body.view_of())
-            if actual != core.ascii_lower(v.clone()) { return .Some(core.err_sha256_mismatch()) }
+            if !constant_time_str_eq(actual, core.ascii_lower(v.clone())) {
+                return (.Some(core.err_sha256_mismatch()), .None)
+            }
+        } else if !core.is_known_payload_literal(v.clone()) {
+            return (.Some(core.err_invalid_argument("Invalid x-amz-content-sha256 header value.")), .None)
         }
     }
     let cquery: str = core.canonical_query_string(req.raw_query, false)
+    let creq: str = core.canonical_request(req.method, req.raw_path, cquery.clone(), req.headers, auth.signed_headers.clone(), payload_hash.clone())
+    let scope: str = core.credential_scope(auth.date.clone(), auth.region_name.clone(), auth.service.clone())
+    let sts: str = core.string_to_sign(amz_date.clone(), scope.clone(), creq.clone())
     let provided: str = auth.signature.clone()
-    let expected: str = core.expected_signature(cfg.secret_key, auth, req.method, req.raw_path, cquery, req.headers, amz_date, payload_hash)
-    if !core.signatures_match(expected, provided) { return .Some(core.err_signature_mismatch()) }
-    .None
+    let expected: str = core.signature_hex(cfg.secret_key, auth.date.clone(), auth.region_name.clone(), auth.service.clone(), sts.clone())
+    if !core.signatures_match(expected.clone(), provided.clone()) {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "header", true, auth.region_name.clone(), expected_region, amz_date.clone(), scope, auth.signed_headers.clone(), payload_hash, cquery, creq, sts, expected, provided, "SignatureDoesNotMatch")
+        return (.Some(core.err_signature_mismatch()), diag)
+    }
+    (.None, .None)
 }
 
-fn authenticate_presign(cfg: Config, req: Req, now: i64) -> Option<core.S3Error> {
+fn authenticate_presign(cfg: Config, req: Req, req_id: str, now: i64) -> (Option<core.S3Error>, Option<SigV4Diag>) {
     let .Some(p) = core.parse_presign_query(req.raw_query) else {
-        return .Some(core.err_auth_query_malformed("Query-string authentication parameters are malformed or missing."))
+        return (.Some(core.err_auth_query_malformed("Query-string authentication parameters are malformed or missing.")), .None)
     }
-    if p.access_key != cfg.access_key { return .Some(core.err_invalid_access_key()) }
-    if p.service != "s3" { return .Some(core.err_signature_mismatch()) }
+    let expected_region: str = core.effective_region(cfg.profile, cfg.signing_region)
+    if !constant_time_str_eq(p.access_key.clone(), cfg.access_key.clone()) {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "presign", false, p.region_name.clone(), expected_region, p.amz_date.clone(), core.credential_scope(p.date.clone(), p.region_name.clone(), p.service.clone()), p.signed_headers.clone(), core.UNSIGNED_PAYLOAD, "", "", "", "", p.signature.clone(), "InvalidAccessKeyId")
+        return (.Some(core.err_invalid_access_key()), diag)
+    }
+    if p.service != "s3" {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "presign", true, p.region_name.clone(), expected_region, p.amz_date.clone(), core.credential_scope(p.date.clone(), p.region_name.clone(), p.service.clone()), p.signed_headers.clone(), core.UNSIGNED_PAYLOAD, "", "", "", "", p.signature.clone(), "InvalidService")
+        return (.Some(core.err_signature_mismatch()), diag)
+    }
     if !core.region_accepted(cfg.profile, cfg.signing_region, p.region_name.clone()) {
-        let expected: str = core.effective_region(cfg.profile, cfg.signing_region)
-        return .Some(core.err_auth_query_malformed("The region '${p.region_name}' is wrong; expecting '$expected'"))
+        return (.Some(core.err_auth_query_malformed("The region '${p.region_name}' is wrong; expecting '$expected_region'")), .None)
     }
-    let .Some(ts) = core.parse_amz_date(p.amz_date) else { return .Some(core.err_auth_query_malformed("X-Amz-Date is malformed.")) }
+    let .Some(ts) = core.parse_amz_date(p.amz_date) else { return (.Some(core.err_auth_query_malformed("X-Amz-Date is malformed.")), .None) }
+    if p.amz_date.len() < 8 || p.date != p.amz_date[0..8] {
+        return (.Some(core.err_auth_query_malformed("The date in the credential scope does not match X-Amz-Date.")), .None)
+    }
     if p.expires == 0 || p.expires > core.presign_max_expires(cfg.profile) {
-        return .Some(core.err_auth_query_malformed("X-Amz-Expires must be between 1 and 604800 seconds."))
+        return (.Some(core.err_auth_query_malformed("X-Amz-Expires must be between 1 and 604800 seconds.")), .None)
     }
-    if ts > now + cfg.skew_seconds { return .Some(core.err_request_time_skewed()) }
-    if now > ts + p.expires.to_i64() { return .Some(core.expired_presign_error(cfg.profile)) }
-    if !contains_str(p.signed_headers, "host") { return .Some(core.err_signature_mismatch()) }
+    if ts > now + cfg.skew_seconds {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "presign", true, p.region_name.clone(), expected_region, p.amz_date.clone(), core.credential_scope(p.date.clone(), p.region_name.clone(), p.service.clone()), p.signed_headers.clone(), core.UNSIGNED_PAYLOAD, "", "", "", "", p.signature.clone(), "RequestTimeTooSkewed")
+        return (.Some(core.err_request_time_skewed()), diag)
+    }
+    if now > ts + p.expires.to_i64() {
+        return (.Some(core.expired_presign_error(cfg.profile)), .None)
+    }
+    if !contains_str(p.signed_headers, "host") {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "presign", true, p.region_name.clone(), expected_region, p.amz_date.clone(), core.credential_scope(p.date.clone(), p.region_name.clone(), p.service.clone()), p.signed_headers.clone(), core.UNSIGNED_PAYLOAD, "", "", "", "", p.signature.clone(), "MissingHostSignedHeader")
+        return (.Some(core.err_signature_mismatch()), diag)
+    }
+    let cquery: str = core.canonical_query_string(req.raw_query, true)
+    let creq: str = core.canonical_request(req.method, req.raw_path, cquery.clone(), req.headers, p.signed_headers.clone(), core.UNSIGNED_PAYLOAD)
+    let scope: str = core.credential_scope(p.date.clone(), p.region_name.clone(), p.service.clone())
+    let sts: str = core.string_to_sign(p.amz_date.clone(), scope.clone(), creq.clone())
     let provided: str = p.signature.clone()
-    let expected: str = core.expected_presign_signature(cfg.secret_key, p, req.method, req.raw_path, req.raw_query, req.headers)
-    if !core.signatures_match(expected, provided) { return .Some(core.err_signature_mismatch()) }
-    .None
+    let expected: str = core.signature_hex(cfg.secret_key, p.date.clone(), p.region_name.clone(), p.service.clone(), sts.clone())
+    if !core.signatures_match(expected.clone(), provided.clone()) {
+        let diag: Option<SigV4Diag> = make_sigv4_diag(req_id, "presign", true, p.region_name.clone(), expected_region, p.amz_date.clone(), scope, p.signed_headers.clone(), core.UNSIGNED_PAYLOAD, cquery, creq, sts, expected, provided, "SignatureDoesNotMatch")
+        return (.Some(core.err_signature_mismatch()), diag)
+    }
+    (.None, .None)
 }

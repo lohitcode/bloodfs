@@ -5,26 +5,31 @@
 namespace core
 
 /// S3 bucket naming rules: 3-63 chars, lowercase letters/digits/hyphen/dot, start and end
-/// alphanumeric, no adjacent dots, not formatted as an IPv4 address.
+/// alphanumeric, no adjacent dots, no hyphen adjacent to dot, not formatted as an IPv4 address.
 pub fn valid_bucket_name(name: str) -> bool {
     let n: u64 = name.len()
     if n < 3 || n > 63 { return false }
     let bytes: Vec<u8> = std.bytes.of_str(name)
     let prev_dot: bool = false
+    let prev_hyphen: bool = false
     let dots: u64 = 0
     for i in 0..n {
         let b: u8 = bytes[i]
         let alnum: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
         if alnum {
             prev_dot = false
+            prev_hyphen = false
         } else if b == '-' || b == '.' {
             if i == 0 || i == n - 1 { return false }
             if b == '.' {
-                if prev_dot { return false }
+                if prev_dot || prev_hyphen { return false }
                 prev_dot = true
+                prev_hyphen = false
                 dots += 1
             } else {
+                if prev_dot { return false }
                 prev_dot = false
+                prev_hyphen = true
             }
         } else {
             return false
@@ -55,13 +60,12 @@ pub fn quote_etag(etag: str) -> str {
     "\"$etag\""
 }
 
-/// Removes surrounding quotes and an optional weak prefix from an ETag token.
+/// Removes surrounding quotes and an optional weak prefix (`W/`) from a quoted ETag token.
 pub fn unquote_etag(token: str) -> str {
-    let t: str = token.trim()
-    let s: str = t.clone()
-    if s.starts_with("W/") || s.starts_with("w/") { s = s[2..s.len].clone() }
-    if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") {
-        s = s[1..s.len - 1].clone()
+    let s: str = token.trim()
+    let body: str = if s.starts_with("W/") { s[2..s.len()].clone() } else { s.clone() }
+    if body.len() >= 2 && body.starts_with("\"") && body.ends_with("\"") {
+        return body[1..body.len() - 1].clone()
     }
     s
 }

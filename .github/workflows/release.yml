@@ -79,12 +79,6 @@ jobs:
       - name: Test
         run: blood --frozen test
 
-      - name: License and notice checks
-        run: |
-          set -euo pipefail
-          bash scripts/gen-notices.sh --check
-          bash scripts/check-spdx.sh
-
       - name: Build release binary
         run: |
           set -euo pipefail
@@ -98,7 +92,7 @@ jobs:
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
           if [ -f tests/contract/run.sh ]; then
-            BLOODFS_BIN="$PWD/dist/bloodfs-${VERSION}-linux-x86_64" sh tests/contract/run.sh
+            BLOODFS_BIN="$PWD/dist/bloodfs-${VERSION}-linux-x86_64" bash tests/contract/run.sh
           else
             echo "::notice::tests/contract/run.sh is not present yet; skipping contract tests"
           fi

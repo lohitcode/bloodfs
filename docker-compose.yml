@@ -7,7 +7,7 @@
 #
 # Ports are published to loopback only. The API on 9000 is the standard S3/R2 API;
 # the optional web console is on 9001 (disable with BLOODFS_UI: off). BloodFS is for
-# local development and CI only (see SECURITY.md).
+# local development and CI only.
 
 services:
   bloodfs:
@@ -28,6 +28,12 @@ services:
       #   BLOODFS_PROFILE: r2
     volumes:
       - bloodfs-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
     restart: unless-stopped
 
 volumes:

@@ -36,7 +36,7 @@ fn find_upload_part(parts: Vec<core.PartMeta>, part_number: u64) -> Option<core.
     .None
 }
 
-pub fn op_create_multipart_upload(mut st: ServerState, req: Req, now: i64, req_id: str) -> Resp needs { std.sys.Fs } {
+pub fn op_create_multipart_upload(mut st: ServerState, cfg: Config, req: Req, now: i64, req_id: str) -> Resp needs { std.sys.Fs } {
     if !store.bucket_exists(st.store, req.bucket.clone()) {
         return err_resp(core.err_no_such_bucket(), req)
     }
@@ -62,7 +62,18 @@ pub fn op_create_multipart_upload(mut st: ServerState, req: Req, now: i64, req_i
             return err_resp(core.err_invalid_argument("Checksum type provided is unsupported."), req)
         }
     }
+    if !alg.is_empty() && !ctype.is_empty() {
+        if (alg == "SHA1" || alg == "SHA256") && ctype == "FULL_OBJECT" {
+            return err_resp(core.err_invalid_request("Checksum type FULL_OBJECT is not supported for $alg."), req)
+        }
+        if alg == "CRC64NVME" && ctype == "COMPOSITE" {
+            return err_resp(core.err_invalid_request("Checksum type COMPOSITE is not supported for CRC64NVME."), req)
+        }
+    }
     let user_meta: Vec<core.Pair> = collect_user_meta(req)
+    if user_meta_size(user_meta.clone()) > core.max_metadata_bytes(cfg.profile) {
+        return err_resp(core.err_metadata_too_large(), req)
+    }
     let up: core.UploadMeta = core.UploadMeta {
         upload_id: make_upload_id(req_id, now, st.requests),
         bucket: req.bucket.clone(),
@@ -112,6 +123,9 @@ pub fn op_upload_part(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     let (cs_alg, cs_value, cs_err) = validate_payload_checks(req)
     if cs_err is .Some(e) {
         return err_resp(e, req)
+    }
+    if !up.checksum_algorithm.is_empty() && !cs_alg.is_empty() && cs_alg != up.checksum_algorithm {
+        return err_resp(core.err_invalid_request("Checksum algorithm $cs_alg does not match the algorithm specified in CreateMultipartUpload (${up.checksum_algorithm})."), req)
     }
     let checksums: Vec<core.Pair> = []
     if !cs_alg.is_empty() {
@@ -168,7 +182,7 @@ pub fn op_list_parts(st: ServerState, req: Req) -> Resp {
     xml.push("<PartNumberMarker>$marker</PartNumberMarker>")
     xml.push("<NextPartNumberMarker>$next_marker</NextPartNumberMarker>")
     xml.push("<MaxParts>$max_parts</MaxParts>")
-    xml.push("<IsTruncated>$truncated</IsTruncated>")
+    if truncated { xml.push("<IsTruncated>true</IsTruncated>") } else { xml.push("<IsTruncated>false</IsTruncated>") }
     if !up.checksum_algorithm.is_empty() {
         xml.push("<ChecksumAlgorithm>${core.xml_escape(up.checksum_algorithm.clone())}</ChecksumAlgorithm>")
     }
@@ -232,6 +246,7 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
 
     let upload_alg: str = up.checksum_algorithm.clone()
     let chosen: Vec<core.PartMeta> = []
+    let expected_part_cs: Vec<str> = []
     let prev_number: u64 = 0
     let bad: Option<core.S3Error> = .None
     for pn in requested {
@@ -252,7 +267,7 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
             bad = .Some(core.err_invalid_part())
             continue
         }
-        // If the XML carries a per-part checksum, it must match the checksum stored at UploadPart.
+        // If the XML carries a per-part checksum, record it to verify against the part bytes (and any stored checksum).
         let xml_cs: str = xml_part_checksum_value(pn.clone(), upload_alg.clone())
         if !xml_cs.is_empty() {
             let stored_val: str = core.pair_get(part.checksums.clone(), upload_alg.clone()) ?? ""
@@ -263,6 +278,7 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
         }
         prev_number = number
         chosen.push(part.clone())
+        expected_part_cs.push(xml_cs)
     }
     if bad is .Some(e) { return err_resp(e, req) }
     if chosen.len() == 0 { return err_resp(core.err_malformed_xml(), req) }
@@ -273,9 +289,16 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
         }
     }
     let total: u64 = 0
-    for p in chosen { total += p.size }
+    for p in chosen {
+        if p.size > core.MAX_SINGLE_PUT || total > core.MAX_SINGLE_PUT - p.size {
+            return err_resp(core.err_entity_too_large(), req)
+        }
+        total += p.size
+    }
     if core.header_get(req.headers, "x-amz-mp-object-size") is .Some(v) {
-        let want: u64 = try { std.num.parse_u64(v.trim())? } catch { _ => 0 }
+        let .Some(want) = parse_strict_u64(v.trim()) else {
+            return err_resp(core.err_invalid_request("The provided 'x-amz-mp-object-size' header value is not a valid integer."), req)
+        }
         if want != total {
             return err_resp(core.err_invalid_request("The provided 'x-amz-mp-object-size' header value does not match the total size of the upload."), req)
         }
@@ -292,36 +315,42 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
     if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
         return err_resp(core.err_precondition_failed(), req)
     }
-    // Assemble the object in memory (parts are already buffered by the server).
+    // Assemble the object in memory (parts are already buffered by the server; total is capped).
     let assembled: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
     let part_hexes: Vec<str> = []
     let part_sizes: Vec<u64> = []
     let part_checksums_out: Vec<core.PartChecksum> = []
     let alg: str = if core.checksum_alg_from_name(upload_alg.clone()) is .Some(a) { core.checksum_alg_name(a) } else { "".clone() }
+    let ctype_eff: str = if !alg.is_empty() { checksum_type_for(alg.clone(), up.checksum_type.clone()) } else { "".clone() }
     let composite_digests: std.bytes.Bytes = std.bytes.Bytes.new()
-    for p in chosen {
+    for i in 0..chosen.len() {
+        let p: core.PartMeta = chosen[i].clone()
+        let xml_cs: str = expected_part_cs[i].clone()
         let .Some(pbytes) = store.read_part_bytes(st.store, req.bucket.clone(), upload_id_value.clone(), p.part_number) else {
             return err_resp(core.err_internal(), req)
         }
-        assembled.push_bytes(pbytes.view_of())
-        part_hexes.push(core.md5_hex(pbytes.view_of()))
-        part_sizes.push(pbytes.len())
         if !alg.is_empty() && core.checksum_alg_from_name(alg.clone()) is .Some(a) {
             let pc_b64: str = core.checksum_base64(a, pbytes.view_of())
+            if !xml_cs.is_empty() && pc_b64 != xml_cs {
+                return err_resp(core.err_invalid_part(), req)
+            }
             part_checksums_out.push(core.PartChecksum { part_number: p.part_number, alg: alg.clone(), value: pc_b64.clone() })
-            if alg == "SHA1" || alg == "SHA256" {
+            if ctype_eff == "COMPOSITE" {
                 if core.base64_decode(pc_b64) is .Some(raw) {
                     composite_digests.push_bytes(raw.view_of())
                 }
             }
         }
+        assembled.push_bytes(pbytes.view_of())
+        part_hexes.push(core.md5_hex(pbytes.view_of()))
+        part_sizes.push(pbytes.len())
     }
     let final_bytes: Vec<u8> = std.bytes.Bytes.into_vec(move assembled)
     let etag: str = core.multipart_etag(part_hexes)
     let checksums: Vec<core.Pair> = []
     let checksum_type: str = ""
     if !alg.is_empty() && core.checksum_alg_from_name(alg.clone()) is .Some(a) {
-        if alg == "SHA1" || alg == "SHA256" {
+        if ctype_eff == "COMPOSITE" {
             let base: str = core.checksum_base64(a, composite_digests.view_of())
             checksums.push(core.Pair { name: alg.clone(), value: "${base}-${part_sizes.len()}" })
             checksum_type = "COMPOSITE".clone()
@@ -350,8 +379,14 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
         return err_resp(core.err_internal(), req)
     }
     let _ = store.drop_upload(mut st.store, req.bucket.clone(), upload_id_value.clone())
-    let host: str = core.header_get(req.headers, "host") ?? "localhost"
-    let location: str = "http://$host/${core.percent_encode(req.bucket.clone(), true)}/${core.percent_encode(req.key.clone(), false)}"
+    let location: str = if !cfg.public_endpoint.is_empty() {
+        let scheme: str = public_endpoint_scheme(cfg.public_endpoint.clone())
+        let auth: str = public_endpoint_authority(cfg.public_endpoint.clone())
+        "$scheme://$auth/${core.percent_encode(req.bucket.clone(), true)}/${core.percent_encode(req.key.clone(), false)}"
+    } else {
+        let host: str = core.header_get(req.headers, "host") ?? "localhost"
+        "http://$host/${core.percent_encode(req.bucket.clone(), true)}/${core.percent_encode(req.key.clone(), false)}"
+    }
     let xml: str = ""
     xml.push("<CompleteMultipartUploadResult xmlns=\"$S3_XMLNS\">")
     xml.push("<Location>${core.xml_escape(location)}</Location>")

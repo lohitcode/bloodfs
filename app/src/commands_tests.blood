@@ -208,7 +208,7 @@ test "contract document identity, operations and commands" {
     assert join_csv(doc.exitCodes) == "0, 1, 2, 3, 4, 5"
     assert join_csv(doc.operations) == "ListBuckets, CreateBucket, HeadBucket, DeleteBucket, GetBucketLocation, PutBucketCors, GetBucketCors, DeleteBucketCors, ListObjectsV2, ListObjects, PutObject, GetObject, HeadObject, DeleteObject, DeleteObjects, CopyObject, CreateMultipartUpload, UploadPart, ListParts, CompleteMultipartUpload, AbortMultipartUpload, ListMultipartUploads"
     assert join_csv(doc.operations).contains("ListObjectsV2") && join_csv(doc.operations).contains("PutObject")
-    assert join_csv(doc.envVars) == "BLOODFS_PROFILE, BLOODFS_ACCESS_KEY, BLOODFS_SECRET_KEY, BLOODFS_REGION, BLOODFS_DATA_DIR, BLOODFS_PORT, BLOODFS_HOST, BLOODFS_BUCKETS, BLOODFS_LOG_FORMAT, BLOODFS_MAX_BODY_BYTES, BLOODFS_MAX_HEAD_BYTES, BLOODFS_MAX_HEADERS, BLOODFS_CLOCK_SKEW_SECONDS, BLOODFS_AUTO_MIGRATE"
+    assert join_csv(doc.envVars) == "BLOODFS_PROFILE, BLOODFS_ACCESS_KEY, BLOODFS_SECRET_KEY, BLOODFS_REGION, BLOODFS_DATA_DIR, BLOODFS_PORT, BLOODFS_HOST, BLOODFS_BUCKETS, BLOODFS_LOG_FORMAT, BLOODFS_MAX_BODY_BYTES, BLOODFS_MAX_HEAD_BYTES, BLOODFS_MAX_HEADERS, BLOODFS_CLOCK_SKEW_SECONDS, BLOODFS_AUTO_MIGRATE, BLOODFS_UI, BLOODFS_UI_PORT, BLOODFS_PUBLIC_ENDPOINT"
     assert doc.mcpTools.len() == 0
     assert join_csv(doc.formats) == "s3, r2"
 }
@@ -312,4 +312,47 @@ test "migrate --check detection from argv" {
     assert !has_check_flag(without)
     assert !has_check_flag(lookalike)
     assert !has_check_flag([])
+}
+
+test "BF-019 and BF-014 config validation helpers" {
+    assert is_valid_host("127.0.0.1")
+    assert is_valid_host("0.0.0.0")
+    assert is_valid_host("localhost")
+    assert is_valid_host("")
+    assert !is_valid_host("evil.example")
+    assert normalize_host("") == "127.0.0.1"
+    assert parse_port("9000") == .Some(9000u16)
+    assert parse_port("0") == .None
+    assert parse_port("65536") == .None
+    assert parse_port("+9000") == .None
+    assert parse_ui_flag("ON") == .Some(true)
+    assert parse_ui_flag("True") == .Some(true)
+    assert parse_ui_flag("1") == .Some(true)
+    assert parse_ui_flag("off") == .Some(false)
+    assert parse_ui_flag("FALSE") == .Some(false)
+    assert parse_ui_flag("0") == .Some(false)
+    assert parse_ui_flag("maybe") == .None
+
+    assert public_endpoint_host("http://s3.local:9000") == "s3.local"
+    assert public_endpoint_scheme("https://s3.local:9443") == "https"
+    assert public_endpoint_authority("https://s3.local:9443") == "s3.local:9443"
+    assert public_endpoint_host("http://[::1]:9000") == "[::1]"
+    assert parse_public_endpoint("http://s3.local:9000/path") == .None
+    assert parse_public_endpoint("http://s3.local?x=1") == .None
+    assert parse_public_endpoint("ftp://s3.local:9000") == .None
+    assert parse_public_endpoint("http://user@s3.local:9000") == .None
+    assert parse_public_endpoint("http://s3.local:70000") == .None
+
+    provide { std.sys.Env.Empty } {
+        let c_unk: Config = resolve_config(["--prot=9001".clone()])
+        assert !c_unk.error.is_empty() && c_unk.error.contains("unknown flag")
+        let c_chk: Config = resolve_config(["serve".clone(), "--check".clone()])
+        assert !c_chk.error.is_empty() && c_chk.error.contains("--check")
+        let c_same: Config = resolve_config(["serve".clone(), "--port".clone(), "9000".clone(), "--ui-port".clone(), "9000".clone()])
+        assert !c_same.error.is_empty() && c_same.error.contains("UI port")
+        let c_zero_body: Config = resolve_config(["serve".clone(), "--max-body-bytes".clone(), "0".clone()])
+        assert !c_zero_body.error.is_empty()
+        let c_ok: Config = resolve_config(["serve".clone(), "--ui-port".clone(), "9002".clone(), "--public-endpoint".clone(), "http://s3.local:9000".clone()])
+        assert c_ok.error.is_empty() && c_ok.ui_port == 9002 && c_ok.public_endpoint == "http://s3.local:9000"
+    }
 }

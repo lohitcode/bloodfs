@@ -47,7 +47,9 @@ py_get() {
 
 enc_key() {
   # Fast path: keys made only of unreserved characters and '/' need no encoding.
-  local k="$1"
+  # Force LC_ALL=C so UTF-8 collation (e.g. macOS bash 3.2) does not match
+  # multibyte letters like 'ü' against [A-Za-z].
+  local k="$1" LC_ALL=C
   case "$k" in
     *[!A-Za-z0-9._/~-]*) python3 -S "$LIB/tool.py" quote-key "$k" ;;
     *) printf '%s' "$k" ;;

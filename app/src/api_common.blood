@@ -90,6 +90,8 @@ pub struct ChecksumInfo {
     /// Requested algorithm from `x-amz-sdk-checksum-algorithm` (canonical) or "".
     pub sdk_alg: str
     pub error: Option<core.S3Error>
+    /// All recognized `(canonical_alg, trimmed_value)` checksum headers/trailers supplied.
+    pub pairs: Vec<core.Pair> = []
 }
 
 fn alg_canonical(name: str) -> str {
@@ -97,53 +99,108 @@ fn alg_canonical(name: str) -> str {
     ""
 }
 
-/// Reads the flexible checksum a client supplied: an `x-amz-checksum-<alg>` trailer first
-/// (aws-chunked), then a request header. Also validates `x-amz-sdk-checksum-algorithm` pairing.
+fn pairs_has_alg(pairs: Vec<core.Pair>, alg: str) -> bool {
+    for p in pairs {
+        if p.name == alg { return true }
+    }
+    false
+}
+
+/// Reads all recognized flexible checksums a client supplied from `x-amz-checksum-<alg>` trailers
+/// (aws-chunked) and request headers. Rejects empty checksum values and unknown
+/// `x-amz-sdk-checksum-algorithm` values, and validates pairing when `x-amz-sdk-checksum-algorithm`
+/// is present.
 pub fn extract_checksum(req: Req) -> ChecksumInfo {
     let alg: str = ""
     let value: str = ""
+    let pairs: Vec<core.Pair> = []
+    let error: Option<core.S3Error> = .None
     for h in req.trailers {
         if h.name.starts_with("x-amz-checksum-") {
             let suffix: str = h.name[15..h.name.len].clone()
-            let c: str = alg_canonical(suffix)
+            let c: str = alg_canonical(suffix.clone())
             if !c.is_empty() {
-                alg = c.clone()
-                value = h.value.trim().clone()
-            }
-        }
-    }
-    if alg.is_empty() {
-        for h in req.headers {
-            if h.name.starts_with("x-amz-checksum-") {
-                let suffix: str = h.name[15..h.name.len].clone()
-                let c: str = alg_canonical(suffix)
-                if !c.is_empty() {
-                    alg = c.clone()
-                    value = h.value.trim().clone()
+                let v: str = h.value.trim().clone()
+                if v.is_empty() {
+                    if error is .None {
+                        error = .Some(core.err_invalid_request("Value for x-amz-checksum-$suffix trailer is empty."))
+                    }
+                } else {
+                    pairs.push(core.Pair { name: c.clone(), value: v.clone() })
+                    if alg.is_empty() {
+                        alg = c.clone()
+                        value = v.clone()
+                    }
                 }
             }
         }
     }
-    let sdk_alg: str = alg_canonical(core.header_get(req.headers, "x-amz-sdk-checksum-algorithm") ?? "")
-    let error: Option<core.S3Error> = .None
-    if !sdk_alg.is_empty() {
-        if alg.is_empty() {
+    for h in req.headers {
+        if h.name.starts_with("x-amz-checksum-") {
+            let suffix: str = h.name[15..h.name.len].clone()
+            let c: str = alg_canonical(suffix.clone())
+            if !c.is_empty() {
+                let v: str = h.value.trim().clone()
+                if v.is_empty() {
+                    if error is .None {
+                        error = .Some(core.err_invalid_request("Value for x-amz-checksum-$suffix header is empty."))
+                    }
+                } else {
+                    pairs.push(core.Pair { name: c.clone(), value: v.clone() })
+                    if alg.is_empty() {
+                        alg = c.clone()
+                        value = v.clone()
+                    }
+                }
+            }
+        }
+    }
+    let sdk_alg: str = ""
+    if core.header_get(req.headers, "x-amz-sdk-checksum-algorithm") is .Some(raw_sdk) {
+        let trimmed_sdk: str = raw_sdk.trim().clone()
+        let c: str = alg_canonical(trimmed_sdk.clone())
+        if c.is_empty() {
+            if error is .None {
+                error = .Some(core.err_invalid_argument("Value for x-amz-sdk-checksum-algorithm header is invalid: $trimmed_sdk"))
+            }
+        } else {
+            sdk_alg = c.clone()
+        }
+    }
+    if error is .None && !sdk_alg.is_empty() {
+        if pairs.len() == 0 {
             error = .Some(core.err_invalid_request("Value for x-amz-sdk-checksum-algorithm header is invalid: the matching x-amz-checksum-<algorithm> value is missing."))
-        } else if alg != sdk_alg {
+        } else if !pairs_has_alg(pairs.clone(), sdk_alg.clone()) {
             error = .Some(core.err_invalid_request("The checksum values provided are not consistent with x-amz-sdk-checksum-algorithm."))
         }
     }
-    ChecksumInfo { alg, value, sdk_alg, error }
+    ChecksumInfo { alg, value, sdk_alg, error, pairs }
+}
+
+/// Verifies every recognized checksum value collected in `cs` against the decoded payload.
+pub fn verify_checksums(cs: ChecksumInfo, body: [u8]) -> Option<core.S3Error> {
+    if cs.pairs.len() == 0 {
+        return verify_checksum(cs.alg.clone(), cs.value.clone(), body)
+    }
+    for p in cs.pairs {
+        if verify_checksum(p.name.clone(), p.value.clone(), body) is .Some(e) {
+            return .Some(e)
+        }
+    }
+    .None
 }
 
 /// Verifies a client-provided checksum value against the decoded payload.
-/// Unknown algorithms (e.g. xxhash) are accepted without verification.
+/// Rejects empty values for recognized algorithms and emits an algorithm-specific mismatch message.
 pub fn verify_checksum(alg: str, value: str, body: [u8]) -> Option<core.S3Error> {
-    if alg.is_empty() || value.is_empty() { return .None }
-    if core.checksum_alg_from_name(alg) is .Some(a) {
+    if alg.is_empty() { return .None }
+    if value.trim().is_empty() {
+        return .Some(core.err_invalid_request("Checksum value for $alg is empty."))
+    }
+    if core.checksum_alg_from_name(alg.clone()) is .Some(a) {
         let computed: str = core.checksum_base64(a, body)
         if computed != value.clone() {
-            return .Some(core.err_bad_digest())
+            return .Some(core.s3_err(400, "BadDigest", "The $alg you specified did not match the calculated checksum."))
         }
     }
     .None

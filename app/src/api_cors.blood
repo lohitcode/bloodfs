@@ -34,7 +34,8 @@ pub fn parse_cors_rules(body: Vec<u8>) -> Option<Vec<core.CorsRule>> {
         let id: str = core.xml_child_text(rn.clone(), "ID") ?? ""
         let age: i64 = -1
         if core.xml_child_text(rn.clone(), "MaxAgeSeconds") is .Some(v) {
-            let .Some(n) = try { .Some(std.num.parse_u64(v.trim())?) } catch { _ => .None } else { return .None }
+            let .Some(n) = parse_strict_u64(v.trim()) else { return .None }
+            if n > 9223372036854775807u64 { return .None }
             age = n.to_i64()
         }
         if origins.len() == 0 || methods.len() == 0 { return .None }
@@ -54,7 +55,7 @@ pub fn op_put_bucket_cors(mut st: ServerState, req: Req) -> Resp needs { std.sys
     if verify_content_md5(req) is .Some(e) { return err_resp(e, req) }
     let cs: ChecksumInfo = extract_checksum(req)
     if cs.error is .Some(e) { return err_resp(e, req) }
-    if verify_checksum(cs.alg.clone(), cs.value.clone(), req.body.view_of()) is .Some(e) { return err_resp(e, req) }
+    if verify_checksums(cs.clone(), req.body.view_of()) is .Some(e) { return err_resp(e, req) }
     let .Some(rules) = parse_cors_rules(req.body.clone()) else {
         return err_resp(core.err_malformed_xml(), req)
     }
@@ -171,11 +172,15 @@ fn join_expose(rule: core.CorsRule) -> str {
 }
 
 fn origin_is_wildcard_only(rule: core.CorsRule, origin: str) -> bool {
+    let saw_wildcard: bool = false
     for o in rule.allowed_origins {
-        if o == "*" { return true }
-        if wildcard_match(o.clone(), origin.clone()) { return false }
+        if o == "*" {
+            saw_wildcard = true
+        } else if wildcard_match(o.clone(), origin.clone()) {
+            return false
+        }
     }
-    false
+    saw_wildcard
 }
 
 pub fn op_cors_preflight(st: ServerState, req: Req) -> Resp {

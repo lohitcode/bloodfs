@@ -2,32 +2,37 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 BloodFS contributors
 #
-# Multi-stage build: Ubuntu 24.04 (Clang 18, glibc) builder with pinned Blood toolchain,
-# distroless nonroot glibc runtime. Build with:
+# Multi-stage build: Debian Bookworm (Clang 16, glibc 2.36) builder with pinned Blood toolchain,
+# distroless/cc-debian12 nonroot glibc runtime. Build with:
 #   docker build -t bloodfs:dev .
 # Multi-arch:
 #   docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/lohitcode/bloodfs:dev .
 
 # ---- builder ----------------------------------------------------------------
-FROM ubuntu:24.04 AS builder
+FROM debian:bookworm-slim AS builder
 
 # Pinned Blood toolchain (must match workspace.blood and package.lock).
 ARG BLOOD_VERSION=0.0.24
 
-# Ubuntu 24.04 ships Clang 18 (Blood requires Clang 16+ with opaque pointers).
-# lld, binutils, and libc6-dev provide the linker, archiver, and C runtime/headers
-# Blood links against; git is used by `blood pkg fetch`; curl + ca-certificates
-# fetch the pinned installer and release archive.
+# Debian Bookworm matches the gcr.io/distroless/cc-debian12:nonroot runtime's glibc 2.36.
+# Install clang-16 and lld-16 (Blood requires Clang 16+ with opaque pointers) and expose
+# unversioned `clang`/`lld`/`ld.lld` on PATH. binutils and libc6-dev provide the archiver
+# and C runtime/headers Blood links against; git is used by `blood pkg fetch`;
+# curl + ca-certificates fetch the pinned installer and release archive.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       binutils \
       ca-certificates \
-      clang \
+      clang-16 \
       curl \
       git \
       libc6-dev \
-      lld \
+      lld-16 \
+ && ln -sf /usr/bin/clang-16 /usr/local/bin/clang \
+ && ln -sf /usr/bin/lld-16 /usr/local/bin/lld \
+ && ln -sf /usr/bin/ld.lld-16 /usr/local/bin/ld.lld \
  && clang --version \
+ && ld.lld --version \
  && rm -rf /var/lib/apt/lists/*
 
 # Install the pinned Blood toolchain. The official installer at the matching tag
@@ -50,6 +55,19 @@ RUN blood --version \
  && blood pkg fetch \
  && BLOOD_CPU=generic BLOOD_OBJ_CACHE=0 \
       blood --frozen build --release bloodfs.main -o /out/bloodfs \
+ && echo "=== ldd /out/bloodfs ===" \
+ && ldd /out/bloodfs \
+ && ! ldd /out/bloodfs | grep -q 'not found' \
+ && MAX_GLIBC="$(objdump -T /out/bloodfs | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n1 || true)" \
+ && echo "Max required GLIBC symbol: ${MAX_GLIBC:-none}" \
+ && if [ -n "${MAX_GLIBC}" ]; then \
+      RUNTIME_MAX="GLIBC_2.36"; \
+      HIGHER="$(printf '%s\n%s\n' "${RUNTIME_MAX}" "${MAX_GLIBC}" | sort -Vu | tail -n1)"; \
+      if [ "${HIGHER}" != "${RUNTIME_MAX}" ]; then \
+        echo "ERROR: /out/bloodfs requires ${MAX_GLIBC}, exceeding runtime ${RUNTIME_MAX}" >&2; \
+        exit 1; \
+      fi; \
+    fi \
  && mkdir -p /out/data
 
 # ---- runtime ----------------------------------------------------------------
@@ -83,11 +101,13 @@ VOLUME ["/data"]
 # 9000 = S3/R2 API (never any proprietary endpoint). 9001 = optional web UI (on by default;
 # disable with BLOODFS_UI=off or `--no-ui`). Publish both to 127.0.0.1 only.
 EXPOSE 9000 9001
-USER nonroot:nonroot
+USER 65532:65532
 STOPSIGNAL SIGTERM
 
-# No HEALTHCHECK: distroless has no shell or curl. `bloodfs doctor` is read-only and
-# can be used as a Kubernetes exec probe (exit 0 = ok, 1 = errors):
+# No HEALTHCHECK: distroless has no shell or curl. `bloodfs doctor` creates and removes
+# a temporary probe file (`.bloodfs-doctor-<pid>.tmp`) in /data to verify writability,
+# so /data must be writable (even with a read-only root filesystem). It can be used as a
+# Kubernetes exec probe (exit 0 = ok, 1 = errors):
 #   exec: { command: ["/bloodfs", "doctor"] }
 
 ENTRYPOINT ["/bloodfs"]

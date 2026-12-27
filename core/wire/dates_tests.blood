@@ -37,8 +37,36 @@ test "epoch_from_civil matches civil_from_epoch" {
 test "parse amz date" {
     assert parse_amz_date("20260101T000000Z") == .Some(epoch_from_civil(2026, 1, 1, 0, 0, 0))
     assert parse_amz_date("20261227T165940Z") == .Some(1_798_390_780)
+    assert parse_amz_date("20240229T000000Z") == .Some(epoch_from_civil(2024, 2, 29, 0, 0, 0))
     assert parse_amz_date("2026-12-27") == .None
     assert parse_amz_date("20261301T000000Z") == .None
+    assert parse_amz_date("20260230T000000Z") == .None
+    assert parse_amz_date("20250229T000000Z") == .None
+    assert parse_amz_date("19691231T235959Z") == .None
+    assert parse_amz_date("+0260101T000000Z") == .None
+    assert parse_amz_date("20260101T120060Z") == .None
+    assert parse_amz_date("20261231T235960Z") == .Some(epoch_from_civil(2026, 12, 31, 23, 59, 60))
+    assert parse_amz_date("20260101T999999Z") == .None
+}
+
+test "parse_http_date rejects impossible dates and malformed times" {
+    assert days_in_month(2024, 2) == 29
+    assert days_in_month(2025, 2) == 28
+    assert days_in_month(1900, 2) == 28
+    assert days_in_month(2000, 2) == 29
+    assert days_in_month(2026, 4) == 30
+    assert days_in_month(2026, 13) == 0
+    assert parse_http_date("Sun, 27 Dec 2026 99:99:99 GMT") == .None
+    assert parse_http_date("Sun, 27 Dec 2026 badtime GMT") == .None
+    assert parse_http_date("Sun, 27 Dec 2026 1:2:3 GMT") == .None
+    assert parse_http_date("Sun, 30 Feb 2026 00:00:00 GMT") == .None
+    assert parse_http_date("Sat, 29 Feb 2025 00:00:00 GMT") == .None
+    assert parse_http_date("Xyz, 27 Dec 2026 16:59:40 GMT") == .None
+    assert parse_http_date("Sun, 27 Dec 1969 16:59:40 GMT") == .None
+    assert parse_http_date("Xyz Dec 27 16:59:40 2026") == .None
+    assert parse_http_date("Sun Dec 30 16:59:40 2026") is .Some(_)
+    assert parse_http_date("Sun Feb 29 16:59:40 2025") == .None
+    assert parse_http_date("Sun Dec 27 99:99:99 2026") == .None
 }
 
 test "compatibility line" {

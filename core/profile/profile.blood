@@ -51,9 +51,9 @@ pub fn region_accepted(p: Profile, configured: str, used: str) -> bool {
     match p {
         .S3 => {
             let want: str = effective_region(.S3, configured)
-            u == want || u.is_empty() || (u == "us-east-1" && want == "us-east-1")
+            u == want
         }
-        .R2 => u == "auto" || u == "us-east-1" || u.is_empty()
+        .R2 => u == "auto" || u == "us-east-1"
     }
 }
 
@@ -100,6 +100,9 @@ pub fn r2_unimplemented_header(lower_name: str) -> bool {
     if lower_name == "x-amz-website-redirect-location" { return true }
     if lower_name == "x-amz-tagging" || lower_name == "x-amz-tagging-directive" { return true }
     if lower_name.starts_with("x-amz-server-side-encryption") { return true }
+    if lower_name.starts_with("x-amz-copy-source-server-side-encryption-customer-") { return true }
+    if lower_name == "x-amz-version-id" { return true }
+    if lower_name == "x-amz-object-ownership" { return true }
     if lower_name == "x-amz-request-payer" { return true }
     if lower_name == "x-amz-mfa" { return true }
     if lower_name == "x-amz-bypass-governance-retention" { return true }
@@ -110,10 +113,13 @@ pub fn r2_unimplemented_header(lower_name: str) -> bool {
 /// Headers BloodFS does not implement in any profile (returned as 501 NotImplemented).
 pub fn bloodfs_unimplemented_header(lower_name: str) -> bool {
     if lower_name.starts_with("x-amz-server-side-encryption") { return true }
+    if lower_name.starts_with("x-amz-copy-source-server-side-encryption-customer-") { return true }
+    if lower_name == "x-amz-version-id" { return true }
+    if lower_name == "x-amz-object-ownership" { return true }
     if lower_name.starts_with("x-amz-object-lock-") || lower_name == "x-amz-bucket-object-lock-enabled" { return true }
     if lower_name == "x-amz-tagging" || lower_name == "x-amz-tagging-directive" { return true }
     if lower_name == "x-amz-website-redirect-location" { return true }
     if lower_name == "x-amz-mfa" || lower_name == "x-amz-bypass-governance-retention" { return true }
-    if lower_name == "x-amz-grant-full-control" || lower_name.starts_with("x-amz-grant-") { return true }
+    if lower_name.starts_with("x-amz-grant-") { return true }
     false
 }

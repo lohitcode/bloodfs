@@ -44,7 +44,9 @@ pub fn op_create_bucket(mut st: ServerState, cfg: Config, req: Req, now: i64) ->
             return resp_error(core.err_malformed_xml(), req.raw_path, "")
         }
     }
-    let _ = store.create_bucket(mut st.store, name.clone(), now)
+    if !store.create_bucket(mut st.store, name.clone(), now) {
+        return resp_error(core.err_internal(), req.raw_path, "")
+    }
     resp_with_header(resp_empty(200), "Location", "/$name")
 }
 
@@ -61,6 +63,7 @@ pub fn op_delete_bucket(mut st: ServerState, req: Req) -> Resp needs { std.sys.F
     let code: u8 = store.delete_bucket(mut st.store, req.bucket.clone())
     if code == 0 { return resp_empty(204) }
     if code == 2 { return resp_error(core.err_bucket_not_empty(), req.raw_path, "") }
+    if code == 3 { return resp_error(core.err_internal(), req.raw_path, "") }
     resp_error(core.err_no_such_bucket(), req.raw_path, "")
 }
 

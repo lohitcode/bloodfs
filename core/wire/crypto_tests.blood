@@ -33,8 +33,8 @@ test "crc check values" {
 }
 
 test "crc64nvme captured aws cli trailer value" {
-    // Observed from aws-cli 2.40.3 (CRT client) UploadPart trailer for an 8 MiB + 1 MiB file:
-    // the small object "hello-bloodfs\n" x4 produced trailer gc/wETs+wzc= (see research notes).
+    // Observed CRC-64/NVME trailer value from aws-cli 2.40.3 (CRT client) for the
+    // 56-byte body "hello-bloodfs\n" repeated 4 times.
     let body: str = "hello-bloodfs\nhello-bloodfs\nhello-bloodfs\nhello-bloodfs\n"
     assert crc64nvme_base64(std.bytes.of_str(body)) == "gc/wETs+wzc="
 }

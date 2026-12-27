@@ -25,9 +25,24 @@ pub service Handler {
     fn handle(method: str, target: str, header_block: str, body: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes)
 }
 
-fn span_text(rx: [u8], sp: std.bytes.Span) -> str {
+/// Decodes a byte span as UTF-8. Returns `None` on invalid UTF-8 instead of silently dropping
+/// malformed target/header bytes to an empty string.
+fn span_text(rx: [u8], sp: std.bytes.Span) -> Option<str> {
     let off: u64 = sp.off.to_u64()
-    std.bytes.to_str(rx[off..off + sp.len.to_u64()]) ?? ""
+    try {
+        .Some(std.bytes.to_str(rx[off..off + sp.len.to_u64()])?)
+    } catch {
+        _ => .None
+    }
+}
+
+fn write_bad_utf8(mut tx: std.bytes.Bytes, date: [u8]) {
+    tx.push_str("HTTP/1.1 400 Bad Request\r\n")
+    tx.push_str("Content-Type: text/plain; charset=utf-8\r\n")
+    tx.push_bytes(date)
+    tx.push_str("Content-Length: 25\r\n")
+    tx.push_str("Connection: close\r\n\r\n")
+    tx.push_str("Invalid UTF-8 in request\n")
 }
 
 /// Adapts `http.ConnHandler` (raw spans + request head) to `platform.Handler` (owned strings +
@@ -35,15 +50,27 @@ fn span_text(rx: [u8], sp: std.bytes.Span) -> str {
 layer BridgeHandler: http.ConnHandler needs { Handler } {
     fn check_head(head: http.RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
         let method: str = http.method_name(head.method)
-        let target: str = span_text(rx, head.target)
-        let hb: str = span_text(rx, head.headers)
+        let .Some(target) = span_text(rx, head.target) else {
+            write_bad_utf8(mut tx, date)
+            return false
+        }
+        let .Some(hb) = span_text(rx, head.headers) else {
+            write_bad_utf8(mut tx, date)
+            return false
+        }
         Handler.check_head(method, target, hb)
     }
 
     fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
         let method: str = http.method_name(req.head.method)
-        let target: str = span_text(rx, req.head.target)
-        let hb: str = span_text(rx, req.head.headers)
+        let .Some(target) = span_text(rx, req.head.target) else {
+            write_bad_utf8(mut tx, date)
+            return
+        }
+        let .Some(hb) = span_text(rx, req.head.headers) else {
+            write_bad_utf8(mut tx, date)
+            return
+        }
         let bo: u64 = req.body.off.to_u64()
         let body: [u8] = rx[bo..bo + req.body.len.to_u64()]
         Handler.handle(method, target, hb, body, date, close, mut tx)
@@ -73,8 +100,14 @@ fn to_http_options(options: Options) -> http.ServeOptions {
 /// Serves the provided `platform.Handler` until SIGINT/SIGTERM arrives (draining in-flight
 /// requests for `options.drain_ms`), then returns true. Returns false on a listener/server error.
 ///
+/// `Reactor.close_sockets` closes only accepted connection slots and never the caller's listener
+/// fd (verified in pkg/http `server/reactor.blood`), so the caller retains ownership of `listener`.
+///
 /// Callers must already have provided a `platform.Handler` layer and the host services it needs:
 ///   provide { std.sys.Host, MyHandler(...) } { platform.serve_service(listener, signals, opts) }
+///
+/// Note: `platform/package.blood` does not declare `.Stdio` capability, so fatal reactor errors
+/// return `false` for the caller (`app/src/main.blood`) to report on stderr.
 pub fn serve_service(listener: std.os.Fd, signals: std.sys.SignalWatcher, options: Options) -> bool
     needs { Handler, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } {
     let sopts: http.ServeOptions = to_http_options(options)
@@ -92,12 +125,27 @@ pub fn serve_service(listener: std.os.Fd, signals: std.sys.SignalWatcher, option
         }
         true
     } catch {
-        _ => false
+        err => {
+            let _code: i32 = http.errno_of(err)
+            false
+        }
     }
 }
 
+/// Maximum poll wait slice (ms) in `serve_until_cancelled` so task-scope cancellation is noticed
+/// promptly even when no socket events arrive.
+const CANCEL_POLL_MS: u64 = 200u64
+
 /// Serves the provided `platform.Handler` until the surrounding task scope is cancelled
-/// (the sibling server loop exiting ends the scope). Used for the optional UI listener on 9001.
+/// (the sibling server loop exiting ends the scope), then drains active connections up to
+/// `options.drain_ms`. Used for the optional UI listener on 9001.
+///
+/// `Reactor.wait_until`'s second parameter is `max_wait_ms: Option<u64>` (a relative duration,
+/// not an absolute deadline). `Reactor.close_sockets` closes only accepted connection slots and
+/// never the caller's listener fd, so the caller retains ownership of `listener`.
+///
+/// Note: `platform/package.blood` does not declare `.Stdio` capability, and `serve_ui` uses a
+/// narrow worker `needs` set without `std.sys.Stdio`; fatal reactor errors therefore return `false`.
 pub fn serve_until_cancelled(listener: std.os.Fd, options: Options) -> bool
     needs { Handler, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let sopts: http.ServeOptions = to_http_options(options)
@@ -112,14 +160,28 @@ pub fn serve_until_cancelled(listener: std.os.Fd, options: Options) -> bool
         let ms: u64 = std.sys.Clock.now() / 1_000_000
         provide { BridgeHandler } {
             while !std.tasks.scope_cancelled() {
-                reactor.wait_until(ms, .None)?
+                reactor.wait_until(ms, .Some(CANCEL_POLL_MS))?
                 let now: http.Now = date.now()
                 http.Reactor.dispatch_handler_service_sockets(mut reactor, sockets, now)?
                 ms = now.ms
             }
+            if std.tasks.scope_cancelled() {
+                let drain_start: http.Now = date.now()
+                reactor.begin_drain_sockets(sockets, drain_start.ms, sopts.drain_ms)
+                let drain_ms_now: u64 = drain_start.ms
+                while !reactor.is_drained() {
+                    reactor.wait_until(drain_ms_now, .Some(CANCEL_POLL_MS))?
+                    let now: http.Now = date.now()
+                    http.Reactor.dispatch_handler_service_sockets(mut reactor, sockets, now)?
+                    drain_ms_now = now.ms
+                }
+            }
         }
         true
     } catch {
-        _ => false
+        err => {
+            let _code: i32 = http.errno_of(err)
+            false
+        }
     }
 }

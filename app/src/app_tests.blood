@@ -110,3 +110,214 @@ test "response writer frames keep-alive, HEAD and 204" {
     let text3: str = std.bytes.to_str(tx3.view_of()) ?? ""
     assert !text3.contains("Content-Length") && text3.ends_with("\r\n\r\n")
 }
+
+priv fn app_test_cfg() -> Config {
+    Config {
+        command: "serve".clone(),
+        profile: core.Profile.S3,
+        access_key: "bloodfs".clone(),
+        secret_key: "bloodfs-dev-secret".clone(),
+        signing_region: "".clone(),
+        data_dir: "memory".clone(),
+        memory: true,
+        host: "127.0.0.1".clone(),
+        port: 9000,
+        buckets: [],
+        log_format: "text".clone(),
+        max_body: 67108864,
+        max_head: 16384,
+        max_headers: 64,
+        skew_seconds: 900,
+        json: false,
+        auto_migrate: true,
+        ui: true,
+        ui_port: 9001,
+        error: "".clone(),
+        public_endpoint: "".clone(),
+    }
+}
+
+test "BF-001 CRLF rejection in response overrides and defense in depth in write_response" {
+    let req_crlf: Req = parse_request("GET".clone(), "/b/k?response-content-type=text%2Fplain%0d%0aX-Injected%3A%201".clone(), "Host: 127.0.0.1:9000\r\n".clone(), [])
+    let r1: Resp = resp_empty(200)
+    if apply_response_overrides(mut r1, req_crlf) is .Some(e) {
+        assert e.status == 400 && e.code == "InvalidArgument"
+    } else {
+        assert false
+    }
+    let req_nul: Req = parse_request("GET".clone(), "/b/k?response-content-disposition=inline%00bad".clone(), "Host: 127.0.0.1:9000\r\n".clone(), [])
+    let r2: Resp = resp_empty(200)
+    if apply_response_overrides(mut r2, req_nul) is .Some(e) {
+        assert e.status == 400 && e.code == "InvalidArgument"
+    } else {
+        assert false
+    }
+    // Defense in depth: write_response strips CR/LF in values and drops invalid header names.
+    let tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let date: [u8] = std.bytes.of_str("Date: Sun, 27 Dec 2026 16:59:40 GMT\r\n").view_of()
+    let r3: Resp = Resp {
+        status: 200,
+        headers: [
+            hdr("X-Good", "ok\r\nX-Injected: 1"),
+            hdr("Bad:Name", "nope"),
+            hdr("Content-Length", "42"),
+        ],
+        body: [],
+    }
+    write_response(mut tx, r3, date, false, true, "0123456789abcdef")
+    let out: str = std.bytes.to_str(tx.view_of()) ?? ""
+    assert !out.contains("Bad:Name")
+    assert !out.contains("\r\nX-Injected:")
+    assert out.contains("X-Good: okX-Injected: 1\r\n")
+    // Explicit Content-Length is preserved for HEAD with empty body.
+    assert out.contains("Content-Length: 42\r\n")
+}
+
+test "BF-012 authenticate payload literal allowlist and SigV4Diag" {
+    let cfg: Config = app_test_cfg()
+    let now: i64 = 1767225600 // 2026-01-01T00:00:00Z
+    let bad_sha_hdrs: str = "Host: 127.0.0.1:9000\r\nX-Amz-Date: 20260101T000000Z\r\nX-Amz-Content-Sha256: BOGUS-LITERAL\r\nAuthorization: AWS4-HMAC-SHA256 Credential=bloodfs/20260101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=0000000000000000000000000000000000000000000000000000000000000000\r\n"
+    let req_bad_lit: Req = parse_request("GET".clone(), "/b/k".clone(), bad_sha_hdrs, [])
+    let (err1, _diag1) = authenticate_with_diag(cfg.clone(), req_bad_lit, "0123456789abcdef".clone(), now)
+    if err1 is .Some(e) {
+        assert e.status == 400 && e.code == "InvalidArgument"
+    } else {
+        assert false
+    }
+    // Known literal UNSIGNED-PAYLOAD with wrong signature returns 403 + SigV4Diag (never secret_key).
+    let wrong_sig_hdrs: str = "Host: 127.0.0.1:9000\r\nX-Amz-Date: 20260101T000000Z\r\nX-Amz-Content-Sha256: UNSIGNED-PAYLOAD\r\nAuthorization: AWS4-HMAC-SHA256 Credential=bloodfs/20260101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=0000000000000000000000000000000000000000000000000000000000000000\r\n"
+    let req_wrong: Req = parse_request("GET".clone(), "/b/k".clone(), wrong_sig_hdrs, [])
+    let (err2, diag2) = authenticate_with_diag(cfg.clone(), req_wrong, "deadbeefdeadbeef".clone(), now)
+    if err2 is .Some(e) {
+        assert e.status == 403 && e.code == "SignatureDoesNotMatch"
+    } else {
+        assert false
+    }
+    if diag2 is .Some(d) {
+        assert d.requestId == "deadbeefdeadbeef"
+        assert d.mode == "header"
+        assert d.accessKeyMatched
+        assert d.reason == "SignatureDoesNotMatch"
+        assert !d.canonicalRequest.is_empty()
+        assert !d.stringToSign.is_empty()
+        assert d.expectedSignature.len() == 64
+        assert d.providedSignature != d.expectedSignature
+        assert !std.json.encode(d).contains("bloodfs-dev-secret")
+    } else {
+        assert false
+    }
+}
+
+test "BF-013 chunked trailing garbage, invalid decoded length and multi-checksum" {
+    let trailing: ChunkedResult = decode_aws_chunked(std.bytes.of_str("5\r\nhello\r\n0\r\n\r\nextra").view_of())
+    assert !trailing.ok
+    let bad_trailer: ChunkedResult = decode_aws_chunked(std.bytes.of_str("5\r\nhello\r\n0\r\nnot-a-header\r\n\r\n").view_of())
+    assert !bad_trailer.ok
+    let req_bad_len: Req = parse_request("PUT".clone(), "/b/k".clone(), "Host: localhost\r\nx-amz-decoded-content-length: abc\r\n".clone(), [])
+    assert !req_bad_len.decode_ok
+    // Dual checksums where the second is wrong must fail with algorithm-specific BadDigest.
+    let good_crc32: str = core.crc32_base64(std.bytes.of_str("hi").view_of())
+    let dual_hdrs: str = "Host: localhost\r\nx-amz-checksum-crc32: $good_crc32\r\nx-amz-checksum-sha256: AAAA\r\n"
+    let req_dual: Req = parse_request("PUT".clone(), "/b/k".clone(), dual_hdrs, std.bytes.of_str("hi").view_of())
+    let cs_dual: ChecksumInfo = extract_checksum(req_dual.clone())
+    assert cs_dual.error is .None && cs_dual.pairs.len() == 2
+    if verify_checksums(cs_dual, req_dual.body.view_of()) is .Some(e) {
+        assert e.status == 400 && e.code == "BadDigest" && e.message.contains("SHA256")
+    } else {
+        assert false
+    }
+    // Empty checksum value is rejected.
+    let req_empty: Req = parse_request("PUT".clone(), "/b/k".clone(), "Host: localhost\r\nx-amz-checksum-crc32: \r\n".clone(), std.bytes.of_str("hi").view_of())
+    assert extract_checksum(req_empty).error is .Some(_)
+    // Unknown x-amz-sdk-checksum-algorithm is rejected.
+    let req_unk: Req = parse_request("PUT".clone(), "/b/k".clone(), "Host: localhost\r\nx-amz-sdk-checksum-algorithm: BOGUS\r\n".clone(), std.bytes.of_str("hi").view_of())
+    assert extract_checksum(req_unk).error is .Some(_)
+}
+
+test "BF-014 clean_host IPv6 and public_endpoint virtual-host routing" {
+    assert clean_host("[::1]:9000") == "[::1]"
+    assert clean_host("[::1]") == "[::1]"
+    assert clean_host("Example.COM:9000.") == "example.com"
+    let req: Req = parse_request_with_endpoint("GET".clone(), "/dir/a.txt".clone(), "Host: mybucket.s3.local:9000\r\n".clone(), [], "http://s3.local:9000".clone())
+    assert req.virtual_host && req.bucket == "mybucket" && req.key == "dir/a.txt"
+    let req_miss: Req = parse_request_with_endpoint("GET".clone(), "/mybucket/dir/a.txt".clone(), "Host: s3.local:9000\r\n".clone(), [], "http://s3.local:9000".clone())
+    assert !req_miss.virtual_host && req_miss.bucket == "mybucket" && req_miss.key == "dir/a.txt"
+}
+
+priv fn sign_test_headers(cfg: Config, method: str, path: str, query: str) -> str {
+    let scope: str = "20260101/us-east-1/s3/aws4_request"
+    let h: Vec<core.Header> = [
+        core.Header { name: "host", value: "127.0.0.1:9000" },
+        core.Header { name: "x-amz-date", value: "20260101T000000Z" },
+        core.Header { name: "x-amz-content-sha256", value: core.UNSIGNED_PAYLOAD },
+    ]
+    let cq: str = core.canonical_query_string(query, false)
+    let creq: str = core.canonical_request(method, path, cq, h, ["host".clone(), "x-amz-content-sha256".clone(), "x-amz-date".clone()], core.UNSIGNED_PAYLOAD)
+    let sts: str = core.string_to_sign("20260101T000000Z", scope, creq)
+    let sig: str = core.signature_hex(cfg.secret_key, "20260101", "us-east-1", "s3", sts)
+    "Host: 127.0.0.1:9000\r\nX-Amz-Date: 20260101T000000Z\r\nX-Amz-Content-Sha256: UNSIGNED-PAYLOAD\r\nAuthorization: AWS4-HMAC-SHA256 Credential=bloodfs/$scope, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=$sig\r\n"
+}
+
+test "BF-015 dispatch versionId, bucket-only subresources and PUT partNumber without uploadId" {
+    assert copy_source_has_version_id("/b/k?versionId=v1")
+    assert !copy_source_has_version_id("/b/k?versionId=")
+    assert !copy_source_has_version_id("/b/k")
+    provide { std.sys.MemFs } {
+        let cfg: Config = app_test_cfg()
+        let st: ServerState = new_state(store.memory(), 1767225600)
+        let now: i64 = 1767225600
+        let r_vid: Resp = dispatch(cfg.clone(), mut st, parse_request("GET".clone(), "/b/k?versionId=abc".clone(), sign_test_headers(cfg.clone(), "GET", "/b/k", "versionId=abc"), []), "1111111111111111", now)
+        assert r_vid.status == 501
+        let r_pn: Resp = dispatch(cfg.clone(), mut st, parse_request("PUT".clone(), "/b/k?partNumber=1".clone(), sign_test_headers(cfg.clone(), "PUT", "/b/k", "partNumber=1"), []), "2222222222222222", now)
+        assert r_pn.status == 400
+        let r_cors_obj: Resp = dispatch(cfg.clone(), mut st, parse_request("GET".clone(), "/b/k?cors".clone(), sign_test_headers(cfg.clone(), "GET", "/b/k", "cors"), []), "3333333333333333", now)
+        assert r_cors_obj.status == 400
+    }
+}
+
+test "BF-017 origin_is_wildcard_only is order-independent" {
+    let r1: core.CorsRule = core.CorsRule { id: "", allowed_origins: ["*".clone(), "https://a.com".clone()], allowed_methods: ["GET".clone()], allowed_headers: [], expose_headers: [], max_age_seconds: -1 }
+    let r2: core.CorsRule = core.CorsRule { id: "", allowed_origins: ["https://a.com".clone(), "*".clone()], allowed_methods: ["GET".clone()], allowed_headers: [], expose_headers: [], max_age_seconds: -1 }
+    assert !origin_is_wildcard_only(r1.clone(), "https://a.com")
+    assert !origin_is_wildcard_only(r2.clone(), "https://a.com")
+    assert origin_is_wildcard_only(r1, "https://other.com")
+    assert origin_is_wildcard_only(r2, "https://other.com")
+}
+
+test "BF-028 log_safe escapes and O(1) push_log ring eviction + path cap" {
+    let raw_ctl: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw_ctl.push_str("ok")
+    raw_ctl.push_byte(0x1bu8)
+    raw_ctl.push_str("[31mred")
+    raw_ctl.push_byte(0x7fu8)
+    raw_ctl.push_byte(0x00u8)
+    raw_ctl.push_str("end")
+    let ctl_str: str = raw_ctl.to_str() ?? ""
+    assert log_safe(ctl_str) == "ok [31mred  end"
+    let st: ServerState = new_state(store.memory(), 1767225600)
+    let long_path: str = "/"
+    for _ in 0..600 { long_path.push("a") }
+    for i in 0..1005 {
+        push_log(mut st, LogEntry {
+            seq: i,
+            time: "2026-01-01T00:00:00Z".clone(),
+            requestId: "req-$i".clone(),
+            method: "GET".clone(),
+            path: long_path.clone(),
+            status: 200,
+            bytesSent: 1,
+            durationMs: 0,
+            errorCode: "".clone(),
+        })
+    }
+    assert st.logs.len() == LOG_RING_CAPACITY
+    let ord: Vec<LogEntry> = ordered_logs(st)
+    assert ord.len() == 1000
+    assert ord[0].seq == 5 && ord[999].seq == 1004
+    assert ord[999].path.len() == MAX_LOG_PATH_BYTES && ord[999].path.ends_with("...")
+}
+
+test "BF-037 parse_cors_rules rejects overflowing MaxAgeSeconds" {
+    let xml_big: str = "<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds>99999999999999999999</MaxAgeSeconds></CORSRule></CORSConfiguration>"
+    assert parse_cors_rules(std.bytes.of_str(xml_big)) == .None
+}

@@ -69,16 +69,28 @@ pub fn write_response(mut tx: std.bytes.Bytes, r: Resp, date: [u8], close: bool,
     tx.push_str("x-amz-request-id: $request_id\r\n")
     tx.push_str("x-amz-id-2: $request_id\r\n")
     tx.push_bytes(date)
+    let explicit_head_cl: str = ""
     for h in r.headers {
+        if !is_valid_header_name(h.name.clone()) { continue }
         let lower: str = core.ascii_lower(h.name.clone())
-        let managed: bool = lower == "content-length" || lower == "connection" || lower == "date" || lower == "server" || lower == "x-amz-request-id" || lower == "x-amz-id-2"
+        if lower == "content-length" {
+            if is_head && r.body.len() == 0 {
+                explicit_head_cl = strip_crlf(h.value.clone())
+            }
+            continue
+        }
+        let managed: bool = lower == "connection" || lower == "date" || lower == "server" || lower == "x-amz-request-id" || lower == "x-amz-id-2"
         if !managed {
-            tx.push_str("${h.name}: ${h.value}\r\n")
+            tx.push_str("${h.name}: ${strip_crlf(h.value.clone())}\r\n")
         }
     }
     let empty_body: bool = bodyless(r.status)
     if !empty_body {
-        tx.push_str("Content-Length: ${r.body.len()}\r\n")
+        if is_head && r.body.len() == 0 && !explicit_head_cl.is_empty() {
+            tx.push_str("Content-Length: $explicit_head_cl\r\n")
+        } else {
+            tx.push_str("Content-Length: ${r.body.len()}\r\n")
+        }
     }
     if close {
         tx.push_str("Connection: close\r\n")

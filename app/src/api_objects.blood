@@ -28,8 +28,8 @@ fn build_object_meta(req: Req, bucket: str, key: str, body: [u8], now: i64, cont
 fn validate_payload_checks(req: Req) -> (str, str, Option<core.S3Error>) {
     if verify_content_md5(req) is .Some(e) { return ("".clone(), "".clone(), .Some(e)) }
     let cs: ChecksumInfo = extract_checksum(req)
-    if cs.error is .Some(e) { return ("".clone(), "".clone(), .Some(e)) }
-    if verify_checksum(cs.alg.clone(), cs.value.clone(), req.body.view_of()) is .Some(e) {
+    if cs.error is .Some(e) { return ("".clone(), "".clone(), .Some(e.clone())) }
+    if verify_checksums(cs.clone(), req.body.view_of()) is .Some(e) {
         return ("".clone(), "".clone(), .Some(e))
     }
     (cs.alg, cs.value, .None)
@@ -101,7 +101,7 @@ fn object_headers_for_get(mut r: Resp, meta: core.ObjectMeta, include_meta: bool
     }
 }
 
-fn apply_response_overrides(mut r: Resp, req: Req) {
+fn apply_response_overrides(mut r: Resp, req: Req) -> Option<core.S3Error> {
     let overrides: Vec<(str, str)> = [
         ("response-content-type", "Content-Type"),
         ("response-content-language", "Content-Language"),
@@ -113,9 +113,13 @@ fn apply_response_overrides(mut r: Resp, req: Req) {
     for kv in overrides {
         let (param, header_name) = kv
         if core.query_get(req.raw_query, param) is .Some(v) {
+            if contains_ctl_or_nul(v.clone()) {
+                return .Some(core.err_invalid_argument("Response header override contains control characters."))
+            }
             set_resp_header(mut r, header_name.clone(), v.clone())
         }
     }
+    .None
 }
 
 fn part_checksum_of(meta: core.ObjectMeta, part_number: u64) -> (str, str) {
@@ -145,12 +149,10 @@ pub fn op_get_object(st: ServerState, cfg: Config, req: Req) -> Resp needs { std
         r.headers.push(hdr("Last-Modified", core.http_date(meta.last_modified)))
         return r
     }
-    let .Some(data) = store.read_object_bytes(st.store, req.bucket.clone(), req.key.clone()) else {
-        return err_resp(core.err_internal(), req)
-    }
-    let size: u64 = data.len()
+    let size: u64 = meta.size
+    let is_head: bool = req.method == "HEAD"
 
-    // Multipart partNumber GET: 206 with the part's byte range and part checksum.
+    // Multipart partNumber GET/HEAD: 206 with the part's byte range and part checksum.
     if core.query_get(req.raw_query, "partNumber") is .Some(pn_raw) {
         let n: u64 = try { std.num.parse_u64(pn_raw.trim())? } catch { _ => return err_resp(core.err_invalid_argument("Invalid partNumber"), req) }
         if meta.part_count == 0 || n < 1 || n > meta.part_sizes.len() || n > meta.part_count {
@@ -158,13 +160,22 @@ pub fn op_get_object(st: ServerState, cfg: Config, req: Req) -> Resp needs { std
         }
         let start: u64 = 0
         for i in 0..(n - 1) {
+            if meta.part_sizes[i] > size - start {
+                return err_resp(core.err_internal(), req)
+            }
             start += meta.part_sizes[i]
         }
         let plen: u64 = meta.part_sizes[n - 1]
-        let end: u64 = start + plen - 1
-        let r: Resp = Resp { status: 206, headers: [], body: [] }
+        if plen > size - start {
+            return err_resp(core.err_internal(), req)
+        }
+        let status_part: u16 = if plen == 0 { 200 } else { 206 }
+        let r: Resp = Resp { status: status_part, headers: [], body: [] }
         object_headers_for_get(mut r, meta.clone(), true)
-        r.headers.push(hdr("Content-Range", "bytes $start-$end/$size"))
+        if plen > 0 {
+            let end: u64 = start + plen - 1
+            r.headers.push(hdr("Content-Range", "bytes $start-$end/$size"))
+        }
         r.headers.push(hdr("x-amz-mp-parts-count", "${meta.part_count}"))
         if checksum_mode_enabled(req) {
             let (palg, pval) = part_checksum_of(meta.clone(), n)
@@ -172,8 +183,20 @@ pub fn op_get_object(st: ServerState, cfg: Config, req: Req) -> Resp needs { std
                 r.headers.push(h.clone())
             }
         }
-        apply_response_overrides(mut r, req)
-        r.body = copy_slice(data.view_of()[start..start + plen])
+        if apply_response_overrides(mut r, req) is .Some(e) {
+            return err_resp(e, req)
+        }
+        if is_head {
+            r.headers.push(hdr("Content-Length", "$plen"))
+        } else if plen > 0 {
+            let .Some(data) = store.read_object_bytes(st.store, req.bucket.clone(), req.key.clone()) else {
+                return err_resp(core.err_internal(), req)
+            }
+            if start + plen > data.len() {
+                return err_resp(core.err_internal(), req)
+            }
+            r.body = copy_slice(data.view_of()[start..start + plen])
+        }
         return r
     }
 
@@ -206,16 +229,26 @@ pub fn op_get_object(st: ServerState, cfg: Config, req: Req) -> Resp needs { std
     if partial {
         r.headers.push(hdr("Content-Range", "bytes $range_start-${range_start + range_len - 1}/$size"))
     }
-    apply_response_overrides(mut r, req)
+    if apply_response_overrides(mut r, req) is .Some(e) {
+        return err_resp(e, req)
+    }
     if !partial && checksum_mode_enabled(req) {
         let (alg, val) = first_checksum(meta.clone())
         for h in checksum_value_headers(alg, val, meta.checksum_type.clone(), true) {
             r.headers.push(h.clone())
         }
     }
-    if range_len > 0 {
+    if is_head {
+        r.headers.push(hdr("Content-Length", "$range_len"))
+    } else if range_len > 0 {
+        let .Some(data) = store.read_object_bytes(st.store, req.bucket.clone(), req.key.clone()) else {
+            return err_resp(core.err_internal(), req)
+        }
         let start_idx: u64 = range_start
         let end_idx: u64 = range_start + range_len
+        if end_idx > data.len() {
+            return err_resp(core.err_internal(), req)
+        }
         r.body = copy_slice(data.view_of()[start_idx..end_idx])
     }
     r
@@ -267,15 +300,15 @@ pub fn op_delete_objects(mut st: ServerState, req: Req) -> Resp needs { std.sys.
     }
     if verify_content_md5(req) is .Some(e) { return err_resp(e, req) }
     if cs.error is .Some(e) { return err_resp(e, req) }
-    if verify_checksum(cs.alg.clone(), cs.value.clone(), req.body.view_of()) is .Some(e) {
+    if verify_checksums(cs.clone(), req.body.view_of()) is .Some(e) {
         return err_resp(e, req)
     }
     let text: str = try { std.bytes.to_str(req.body.view_of())? } catch { _ => return err_resp(core.err_malformed_xml(), req) }
     let .Some(root) = core.xml_parse(text.trim()) else { return err_resp(core.err_malformed_xml(), req) }
     if root.name != "Delete" { return err_resp(core.err_malformed_xml(), req) }
     let objects: Vec<core.XmlNode> = core.xml_children(root.clone(), "Object")
-    if objects.len() == 0 { return err_resp(core.err_malformed_xml(), req) }
-    let quiet: bool = core.xml_child_text(root.clone(), "Quiet") == .Some("true")
+    if objects.len() == 0 || objects.len() > 1000 { return err_resp(core.err_malformed_xml(), req) }
+    let quiet: bool = core.ascii_lower((core.xml_child_text(root.clone(), "Quiet") ?? "").trim()) == "true"
     let deleted_xml: str = ""
     let errors_xml: str = ""
     for obj in objects {
@@ -290,6 +323,19 @@ pub fn op_delete_objects(mut st: ServerState, req: Req) -> Resp needs { std.sys.
         }
     }
     resp_xml(200, xml_doc("<DeleteResult xmlns=\"$S3_XMLNS\">$deleted_xml$errors_xml</DeleteResult>"))
+}
+
+/// True when `x-amz-copy-source` carries a non-empty `?versionId=` query parameter.
+pub fn copy_source_has_version_id(raw: str) -> bool {
+    let v: str = raw.trim()
+    let qpos: Option<u64> = try { .Some(v.find("?")?) } catch { _ => .None }
+    if qpos is .Some(at) {
+        let q: str = v[at + 1..v.len].clone()
+        if core.query_get(q, "versionId") is .Some(vid) {
+            return !vid.is_empty()
+        }
+    }
+    false
 }
 
 /// Parses `x-amz-copy-source` (`/bucket/key?versionId=...`, URL-encoded) into (bucket, key).
@@ -320,6 +366,9 @@ pub fn op_copy_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     let .Some(source_header) = core.header_get(req.headers, "x-amz-copy-source") else {
         return err_resp(core.err_invalid_argument("x-amz-copy-source is required"), req)
     }
+    if copy_source_has_version_id(source_header.clone()) {
+        return err_resp(core.err_not_implemented("Object versioning (versionId) is not implemented"), req)
+    }
     let .Some(src) = parse_copy_source(source_header) else {
         return err_resp(core.err_invalid_argument("Invalid copy source object"), req)
     }
@@ -334,7 +383,9 @@ pub fn op_copy_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     if directive != "copy" && directive != "replace" {
         return err_resp(core.err_invalid_argument("Unknown metadata directive."), req)
     }
-    if src_bucket == req.bucket && src_key == req.key && directive != "replace" {
+    let storage_class: str = if core.header_get(req.headers, "x-amz-storage-class") is .Some(_) { request_storage_class(req) } else { src_meta.storage_class.clone() }
+    let sc_changed: bool = storage_class != src_meta.storage_class
+    if src_bucket == req.bucket && src_key == req.key && directive != "replace" && !sc_changed {
         return err_resp(core.err_invalid_request("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes."), req)
     }
     // Copy-source conditions.
@@ -363,7 +414,6 @@ pub fn op_copy_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     if user_meta_size(user_meta.clone()) > core.max_metadata_bytes(cfg.profile) {
         return err_resp(core.err_metadata_too_large(), req)
     }
-    let storage_class: str = if core.header_get(req.headers, "x-amz-storage-class") is .Some(_) { request_storage_class(req) } else { src_meta.storage_class.clone() }
     let meta: core.ObjectMeta = build_object_meta(req, req.bucket.clone(), req.key.clone(), data.view_of(), now, content_type, headers, user_meta, [], "".clone(), storage_class)
     let etag: str = meta.etag.clone()
     if !store.put_object(mut st.store, req.bucket.clone(), meta, data) {

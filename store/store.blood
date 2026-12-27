@@ -3,10 +3,11 @@
 
 /// BloodFS storage engine (formatVersion 1).
 ///
-/// Metadata lives in in-memory maps mirrored to `<root>/index.json` (atomic write on every
-/// mutation). Payload bytes are plain files under `<root>/objects/...` and `<root>/uploads/...`.
-/// With `root == ""` (BLOODFS_DATA_DIR=memory) payloads live in `mem_blobs` and nothing touches
-/// the filesystem. The on-disk layout is internal; `<root>/format.json` is the stable commit point.
+/// Metadata lives in in-memory maps mirrored to `<root>/index.json` (durable atomic write on
+/// every mutation). Payload bytes are plain files under `<root>/objects/...` and
+/// `<root>/uploads/...`. With `root == ""` (BLOODFS_DATA_DIR=memory) payloads live in
+/// `mem_blobs` and nothing touches the filesystem. The on-disk layout is internal;
+/// `<root>/format.json` is the stable commit point.
 namespace store
 
 pub struct Store {
@@ -37,36 +38,154 @@ priv fn new_empty(root: str) -> Store {
     }
 }
 
-/// Opens (or initializes) a data directory. Missing files start an empty store.
-pub fn open(root: str) -> Store needs { std.sys.Fs } {
-    let s: Store = new_empty(root.clone())
-    if root.is_empty() { return s }
-    let _ = try { std.sys.Fs.make_dir_all(root)?; true } catch { _ => false }
-    let format_path: str = "${root}/format.json"
-    let has_format: bool = try { std.sys.Fs.exists(format_path)? } catch { _ => false }
-    if !has_format {
-        let ff: core.FormatFile = core.FormatFile { format_version: core.DATA_FORMAT_VERSION, product: "bloodfs", created_with: core.BUILD_VERSION }
-        let _ = try { std.sys.Fs.write(format_path, std.bytes.of_str(std.json.encode(ff)))?; true } catch { _ => false }
+/// Validates a single filesystem path segment used for bucket names and upload IDs.
+/// Rejects empty strings, `.`, `..`, `/`, `\`, and NUL bytes.
+pub fn valid_segment(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b == '/' || b == '\\' || b == 0u8 { return false }
     }
-    let index_path: str = "${root}/index.json"
+    true
+}
+
+/// Atomically writes `bytes` to `path` via Blood's `std.sys.Fs.write_durable` (sibling temp file,
+/// write, `fsync` with `SyncMode.Stable`, atomic rename, parent directory `fsync`, and best-effort
+/// temp cleanup on failure).
+pub fn write_file_atomic(path: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
     try {
-        let text: str = std.sys.Fs.read_text(index_path)?
-        let st: core.DataState = std.json.decode<core.DataState>(text)?
-        for b in st.buckets {
-            s.buckets.insert(b.name.clone(), b.clone())
-        }
-        for o in st.objects {
-            let id: str = object_id(o.bucket.clone(), o.key.clone())
-            s.objects.insert(id, o.clone())
-        }
-        for u in st.uploads {
-            let id: str = upload_id(u.bucket.clone(), u.upload_id.clone())
-            s.uploads.insert(id, u.clone())
+        std.sys.Fs.write_durable(path, bytes.view_of(), .Stable)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+priv fn sweep_root_temps(root: str) needs { std.sys.Fs } {
+    try {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(root)?
+        for e in entries {
+            if e.kind == .File && (e.name.starts_with("index.json.tmp") || e.name.starts_with("format.json.tmp") || e.name.contains(".tmp.")) {
+                let _ = try { std.sys.Fs.remove("$root/${e.name}")?; true } catch { _ => false }
+            }
         }
     } catch {
         _ => ()
     }
-    s
+}
+
+priv fn try_remove_empty_dir(dir: str) needs { std.sys.Fs } {
+    try {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+        if entries.is_empty() {
+            let _ = try { std.sys.Fs.remove(dir)?; true } catch { _ => false }
+        }
+    } catch {
+        _ => ()
+    }
+}
+
+priv fn read_text_or_missing(path: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    try {
+        .Ok(.Some(std.sys.Fs.read_text(path)?))
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound {
+                .Ok(.None)
+            } else {
+                .Err("cannot read $path: ${kind.message()}")
+            }
+        }
+        std.Malformed { .. } => .Err("invalid UTF-8 in $path")
+    }
+}
+
+/// Opens (or initializes) a data directory, returning an explicit error when the directory
+/// cannot be prepared, `format.json` is invalid/incompatible, or `index.json` is unreadable,
+/// corrupt, or contains invalid path segments. Missing `index.json` starts an empty store.
+pub fn try_open(root: str) -> Result<Store, str> needs { std.sys.Fs } {
+    let s: Store = new_empty(root.clone())
+    if root.is_empty() { return .Ok(s) }
+    try {
+        std.sys.Fs.make_dir_all(root)?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err("cannot create data directory $root: ${kind.message()}")
+    }
+    sweep_root_temps(root.clone())
+
+    let format_path: str = "${root}/format.json"
+    let format_text: Option<str> = match read_text_or_missing(format_path.clone()) {
+        .Ok(opt) => opt,
+        .Err(msg) => return .Err(msg),
+    }
+    if format_text is .Some(ftext) {
+        let ff: core.FormatFile = try {
+            std.json.decode<core.FormatFile>(ftext)?
+        } catch {
+            _ => return .Err("corrupt format.json in $root")
+        }
+        if ff.product != "bloodfs" {
+            return .Err("invalid product in format.json: ${ff.product}")
+        }
+        if ff.format_version == 0 || ff.format_version > core.DATA_FORMAT_VERSION {
+            return .Err("unsupported format_version in format.json: ${ff.format_version}")
+        }
+    } else {
+        let ff: core.FormatFile = core.FormatFile {
+            format_version: core.DATA_FORMAT_VERSION,
+            product: "bloodfs",
+            created_with: core.BUILD_VERSION,
+        }
+        if !write_file_atomic(format_path, std.bytes.of_str(std.json.encode(ff))) {
+            return .Err("cannot write format.json in $root")
+        }
+    }
+
+    let index_path: str = "${root}/index.json"
+    let index_text: Option<str> = match read_text_or_missing(index_path) {
+        .Ok(opt) => opt,
+        .Err(msg) => return .Err(msg),
+    }
+    if index_text is .Some(text) {
+        let st: core.DataState = try {
+            std.json.decode<core.DataState>(text)?
+        } catch {
+            _ => return .Err("corrupt index.json in $root")
+        }
+        for b in st.buckets {
+            if !valid_segment(b.name.clone()) {
+                return .Err("invalid bucket segment in index.json: ${b.name}")
+            }
+            s.buckets.insert(b.name.clone(), b.clone())
+        }
+        for o in st.objects {
+            if !valid_segment(o.bucket.clone()) {
+                return .Err("invalid object bucket segment in index.json: ${o.bucket}")
+            }
+            let id: str = object_id(o.bucket.clone(), o.key.clone())
+            s.objects.insert(id, o.clone())
+        }
+        for u in st.uploads {
+            if !valid_segment(u.bucket.clone()) || !valid_segment(u.upload_id.clone()) {
+                return .Err("invalid upload segment in index.json: ${u.bucket}/${u.upload_id}")
+            }
+            let id: str = upload_id(u.bucket.clone(), u.upload_id.clone())
+            s.uploads.insert(id, u.clone())
+        }
+    }
+    .Ok(s)
+}
+
+/// Opens (or initializes) a data directory. Refuses (traps) rather than starting empty over a
+/// corrupt/incompatible data directory. Prefer `try_open` when reporting errors cleanly to users.
+pub fn open(root: str) -> Store needs { std.sys.Fs } {
+    match try_open(root) {
+        .Ok(s) => s,
+        .Err(_) => {
+            assert false
+            memory()
+        }
+    }
 }
 
 /// Composite map ids. Bucket names never contain `/`, so `bucket + "/" + rest` is unambiguous.
@@ -77,24 +196,34 @@ pub fn persist(s: Store) -> bool needs { std.sys.Fs } {
     if s.root.is_empty() { return true }
     let st: core.DataState = core.DataState { buckets: s.buckets.values(), objects: s.objects.values(), uploads: s.uploads.values() }
     let json: str = std.json.encode(st)
-    try {
-        std.sys.Fs.write("${s.root}/index.json", std.bytes.of_str(json))?
-        true
-    } catch {
-        _ => false
-    }
+    write_file_atomic("${s.root}/index.json", std.bytes.of_str(json))
 }
 
 // ---- payload blobs ---------------------------------------------------------
 
+pub fn try_blob_slot_object(bucket: str, key: str) -> Option<str> {
+    if !valid_segment(bucket) { return .None }
+    let h: str = core.sha256_hex(std.bytes.of_str(key))
+    let a: str = h[0..2].clone()
+    let b: str = h[2..4].clone()
+    .Some("objects/$bucket/$a/$b/$h")
+}
+
 pub fn blob_slot_object(bucket: str, key: str) -> str {
+    assert valid_segment(bucket)
     let h: str = core.sha256_hex(std.bytes.of_str(key))
     let a: str = h[0..2].clone()
     let b: str = h[2..4].clone()
     "objects/$bucket/$a/$b/$h"
 }
 
+pub fn try_blob_slot_part(bucket: str, upload_id: str, part_number: u64) -> Option<str> {
+    if !valid_segment(bucket) || !valid_segment(upload_id) { return .None }
+    .Some("uploads/$bucket/$upload_id/part-${part_number}.part")
+}
+
 pub fn blob_slot_part(bucket: str, upload_id: str, part_number: u64) -> str {
+    assert valid_segment(bucket) && valid_segment(upload_id)
     "uploads/$bucket/$upload_id/part-${part_number}.part"
 }
 
@@ -105,13 +234,14 @@ fn blob_write(mut s: Store, slot: str, bytes: Vec<u8>) -> bool needs { std.sys.F
     }
     let path: str = "${s.root}/$slot"
     let dir: str = std.path.parent(path) ?? s.root.clone()
-    try {
+    let mk_ok: bool = try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.Fs.write(path, bytes)?
         true
     } catch {
         _ => false
     }
+    if !mk_ok { return false }
+    write_file_atomic(path, bytes)
 }
 
 fn blob_read(s: Store, slot: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -142,9 +272,14 @@ fn blob_delete(mut s: Store, slot: str) -> bool needs { std.sys.Fs } {
 // ---- buckets ---------------------------------------------------------------
 
 pub fn create_bucket(mut s: Store, name: str, now: i64) -> bool needs { std.sys.Fs } {
+    if !valid_segment(name) { return false }
     if s.buckets.contains(name) { return false }
     s.buckets.insert(name.clone(), core.BucketMeta { name: name.clone(), created_at: now, cors: [] })
-    persist(s)
+    if !persist(s) {
+        let _ = s.buckets.remove(name)
+        return false
+    }
+    true
 }
 
 pub fn bucket_exists(s: Store, name: str) -> bool {
@@ -166,15 +301,19 @@ pub fn list_buckets(s: Store) -> Vec<core.BucketMeta> {
     out
 }
 
-/// 0 = deleted, 1 = no such bucket, 2 = not empty.
+/// 0 = deleted, 1 = no such bucket, 2 = not empty, 3 = persist failed.
 pub fn delete_bucket(mut s: Store, name: str) -> u8 needs { std.sys.Fs } {
+    if !valid_segment(name) { return 1 }
     if !s.buckets.contains(name) { return 1 }
     let has_objects: bool = any_key_prefix(s.objects.keys(), "$name/")
     let has_uploads: bool = any_key_prefix(s.uploads.keys(), "$name/")
     if has_objects || has_uploads { return 2 }
-    s.buckets.remove(name)
-    let ok: bool = persist(s)
-    if ok { 0 } else { 1 }
+    if s.buckets.remove(name) is .Some(prev) {
+        if persist(s) { return 0 }
+        s.buckets.insert(name.clone(), prev)
+        return 3
+    }
+    1
 }
 
 priv fn any_key_prefix(keys: Vec<str>, prefix: str) -> bool {
@@ -184,7 +323,7 @@ priv fn any_key_prefix(keys: Vec<str>, prefix: str) -> bool {
     false
 }
 
-/// Number of objects and in-progress multipart uploads in a bucket (diagnostics/tests).
+/// Number of objects in a bucket (diagnostics/tests). Does not count in-progress multipart uploads.
 pub fn bucket_object_count(s: Store, bucket: str) -> u64 {
     let n: u64 = 0
     for k in s.objects.keys() {
@@ -195,9 +334,14 @@ pub fn bucket_object_count(s: Store, bucket: str) -> u64 {
 
 pub fn set_bucket_cors(mut s: Store, bucket: str, rules: Vec<core.CorsRule>) -> bool needs { std.sys.Fs } {
     if s.buckets.lookup(bucket) is .Some(b) {
+        let prev: core.BucketMeta = b.clone()
         let updated: core.BucketMeta = core.BucketMeta { name: b.name.clone(), created_at: b.created_at.clone(), cors: rules.clone() }
         s.buckets.insert(bucket.clone(), updated)
-        return persist(s)
+        if !persist(s) {
+            s.buckets.insert(bucket.clone(), prev)
+            return false
+        }
+        return true
     }
     false
 }
@@ -211,9 +355,14 @@ pub fn get_bucket_cors(s: Store, bucket: str) -> Option<Vec<core.CorsRule>> {
 
 pub fn delete_bucket_cors(mut s: Store, bucket: str) -> bool needs { std.sys.Fs } {
     if s.buckets.lookup(bucket) is .Some(b) {
+        let prev: core.BucketMeta = b.clone()
         let updated: core.BucketMeta = core.BucketMeta { name: b.name.clone(), created_at: b.created_at.clone(), cors: [] }
         s.buckets.insert(bucket.clone(), updated)
-        return persist(s)
+        if !persist(s) {
+            s.buckets.insert(bucket.clone(), prev)
+            return false
+        }
+        return true
     }
     false
 }
@@ -225,26 +374,49 @@ pub fn get_object(s: Store, bucket: str, key: str) -> Option<core.ObjectMeta> {
     .None
 }
 
-/// Writes the payload blob first (atomic durable write), then updates metadata and persists the
-/// index. Returns false only when the blob or index could not be written.
+/// Writes the payload blob atomically (sibling temp + fsync + rename), then persists metadata.
+/// Rolls back the in-memory metadata entry if persisting `index.json` fails.
 pub fn put_object(mut s: Store, bucket: str, meta: core.ObjectMeta, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
-    let slot: str = blob_slot_object(bucket, meta.key.clone())
+    let .Some(slot) = try_blob_slot_object(bucket, meta.key.clone()) else { return false }
     if !blob_write(mut s, slot, bytes) { return false }
     let id: str = object_id(bucket, meta.key.clone())
-    s.objects.insert(id, meta.clone())
-    persist(s)
+    let prev: Option<core.ObjectMeta> = if s.objects.lookup(id) is .Some(o) { .Some(o.clone()) } else { .None }
+    let created: i64 = if meta.created_at > 0 {
+        meta.created_at
+    } else if prev is .Some(p) {
+        if p.created_at > 0 { p.created_at } else if p.last_modified > 0 { p.last_modified } else { meta.last_modified }
+    } else {
+        meta.last_modified
+    }
+    let stored: core.ObjectMeta = core.ObjectMeta { created_at: created, ..meta.clone() }
+    s.objects.insert(id.clone(), stored)
+    if !persist(s) {
+        if prev is .Some(p) {
+            s.objects.insert(id, p)
+        } else {
+            let _ = s.objects.remove(id)
+        }
+        return false
+    }
+    true
 }
 
 pub fn read_object_bytes(s: Store, bucket: str, key: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    blob_read(s, blob_slot_object(bucket, key))
+    let .Some(slot) = try_blob_slot_object(bucket, key) else { return .None }
+    blob_read(s, slot)
 }
 
-/// Removes metadata first, then the payload blob. Returns true when an object existed.
+/// Persists metadata removal first (restoring RAM and returning `false` on failure), then
+/// deletes the payload blob best-effort. Returns true when an object existed and was deleted.
 pub fn delete_object(mut s: Store, bucket: str, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, key) else { return false }
     let id: str = object_id(bucket, key)
-    if s.objects.remove(id) is .Some(_) {
-        let _ = persist(s)
-        let _ = blob_delete(mut s, blob_slot_object(bucket, key))
+    if s.objects.remove(id) is .Some(prev) {
+        if !persist(s) {
+            s.objects.insert(id, prev)
+            return false
+        }
+        let _ = blob_delete(mut s, slot)
         return true
     }
     false
@@ -281,12 +453,20 @@ pub fn list_entries(s: Store, bucket: str, prefix: str) -> Vec<core.ListEntry> {
 // ---- multipart uploads -----------------------------------------------------
 
 pub fn create_upload(mut s: Store, upload: core.UploadMeta) -> bool needs { std.sys.Fs } {
+    if !valid_segment(upload.bucket.clone()) || !valid_segment(upload.upload_id.clone()) { return false }
+    if !bucket_exists(s, upload.bucket.clone()) { return false }
     let id: str = upload_id(upload.bucket.clone(), upload.upload_id.clone())
-    s.uploads.insert(id, upload.clone())
-    persist(s)
+    if s.uploads.contains(id) { return false }
+    s.uploads.insert(id.clone(), upload.clone())
+    if !persist(s) {
+        let _ = s.uploads.remove(id)
+        return false
+    }
+    true
 }
 
 pub fn get_upload(s: Store, bucket: str, upload_id_value: str) -> Option<core.UploadMeta> {
+    if !valid_segment(bucket) || !valid_segment(upload_id_value) { return .None }
     if s.uploads.lookup(upload_id(bucket, upload_id_value)) is .Some(u) { return .Some(u.clone()) }
     .None
 }
@@ -300,11 +480,13 @@ pub fn list_uploads(s: Store, bucket: str) -> Vec<core.UploadMeta> {
     out
 }
 
-/// Stores a part blob and metadata. Uploading the same part number replaces the previous part.
+/// Stores a part blob atomically and persists metadata. Uploading the same part number replaces
+/// the previous part. Rolls back the in-memory upload entry if `persist()` fails.
 pub fn put_part(mut s: Store, bucket: str, upload_id_value: str, part: core.PartMeta, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_part(bucket, upload_id_value, part.part_number) else { return false }
     let id: str = upload_id(bucket, upload_id_value)
     if s.uploads.lookup(id) is .Some(u) {
-        let slot: str = blob_slot_part(bucket, upload_id_value, part.part_number)
+        let prev: core.UploadMeta = u.clone()
         if !blob_write(mut s, slot, bytes) { return false }
         let parts: Vec<core.PartMeta> = []
         let replaced: bool = false
@@ -324,25 +506,40 @@ pub fn put_part(mut s: Store, bucket: str, upload_id_value: str, part: core.Part
             checksum_algorithm: u.checksum_algorithm.clone(), checksum_type: u.checksum_type.clone(),
             storage_class: u.storage_class.clone(), parts,
         }
-        s.uploads.insert(id, updated)
-        return persist(s)
+        s.uploads.insert(id.clone(), updated)
+        if !persist(s) {
+            s.uploads.insert(id, prev)
+            return false
+        }
+        return true
     }
     false
 }
 
 pub fn read_part_bytes(s: Store, bucket: str, upload_id_value: str, part_number: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
-    blob_read(s, blob_slot_part(bucket, upload_id_value, part_number))
+    let .Some(slot) = try_blob_slot_part(bucket, upload_id_value, part_number) else { return .None }
+    blob_read(s, slot)
 }
 
-/// Removes an upload and all of its part blobs (used by AbortMultipartUpload and after a
-/// successful CompleteMultipartUpload).
+/// Removes an upload by persisting `index.json` first (restoring RAM and returning `false` on
+/// failure), then deleting its part blobs and empty upload directory best-effort. Used by
+/// AbortMultipartUpload and after a successful CompleteMultipartUpload.
 pub fn drop_upload(mut s: Store, bucket: str, upload_id_value: str) -> bool needs { std.sys.Fs } {
+    if !valid_segment(bucket) || !valid_segment(upload_id_value) { return false }
     let id: str = upload_id(bucket, upload_id_value)
     if s.uploads.remove(id) is .Some(u) {
-        for p in u.parts {
-            let _ = blob_delete(mut s, blob_slot_part(bucket, upload_id_value, p.part_number))
+        if !persist(s) {
+            s.uploads.insert(id, u)
+            return false
         }
-        let _ = persist(s)
+        for p in u.parts {
+            if try_blob_slot_part(bucket, upload_id_value, p.part_number) is .Some(slot) {
+                let _ = blob_delete(mut s, slot)
+            }
+        }
+        if !s.root.is_empty() {
+            try_remove_empty_dir("${s.root}/uploads/$bucket/$upload_id_value")
+        }
         return true
     }
     false

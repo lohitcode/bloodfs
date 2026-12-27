@@ -22,6 +22,28 @@ test "xml escape and parse round trip" {
 test "xml parse rejects malformed and handles cdata/empty tags" {
     assert xml_parse("<a><b></a>") == .None
     assert xml_parse("not xml") == .None
+    assert xml_parse("<Delete/><Extra/>") == .None
+    assert xml_parse("<Delete></Delete>trailing") == .None
+    assert xml_parse("<a:Delete></b:Delete>") == .None
+    if xml_parse("<a:Delete><a:Key><![CDATA[raw <tag> & literal]]></a:Key></a:Delete>") is .Some(ns_root) {
+        assert ns_root.name == "Delete"
+        assert xml_child_text(ns_root, "Key") == .Some("raw <tag> & literal")
+    } else {
+        assert false
+    }
+    let bom: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32)
+    bom.push_byte(0xEF)
+    bom.push_byte(0xBB)
+    bom.push_byte(0xBF)
+    let xml_body: Vec<u8> = std.bytes.of_str("<?xml version=\"1.0\"?><Delete><Quiet>true</Quiet></Delete>")
+    for b in xml_body { bom.push_byte(b) }
+    let bom_str: str = bom.to_str() ?? ""
+    if xml_parse(bom_str) is .Some(bom_root) {
+        assert bom_root.name == "Delete"
+        assert xml_child_text(bom_root, "Quiet") == .Some("true")
+    } else {
+        assert false
+    }
     if xml_parse("<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds>3000</MaxAgeSeconds></CORSRule><CORSRule/></CORSConfiguration>") is .Some(root) {
         let rules: Vec<XmlNode> = xml_children(root, "CORSRule")
         assert rules.len() == 2

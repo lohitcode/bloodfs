@@ -22,6 +22,23 @@ fn unsupported_subresource(query: str) -> Option<str> {
     .None
 }
 
+fn has_non_empty_version_id(query: str) -> bool {
+    if core.query_get(query, "versionId") is .Some(v) {
+        return !v.is_empty()
+    }
+    false
+}
+
+fn bucket_only_subresource(query: str) -> Option<str> {
+    let names: Vec<str> = ["cors", "location", "delete", "list-type"]
+    for n in names {
+        if core.query_has(query.clone(), n.clone()) {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
 fn route(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> Resp needs { std.sys.Fs } {
     let method: str = req.method.clone()
     let q: str = req.raw_query.clone()
@@ -32,6 +49,11 @@ fn route(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> R
             return op_list_buckets(st)
         }
         return err_resp(core.err_method_not_allowed(), req)
+    }
+
+    // ---- Reject ?versionId= (versioning is not implemented) -----------------
+    if has_non_empty_version_id(q.clone()) {
+        return resp_error(core.err_not_implemented("Object versioning (versionId) is not implemented"), req.raw_path.clone(), req_id)
     }
 
     // ---- Bucket level ---------------------------------------------------------
@@ -76,8 +98,11 @@ fn route(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> R
     if unsupported_subresource(q.clone()) is .Some(sub) {
         return resp_error(core.err_not_implemented("The requested subresource is not implemented: ?$sub"), req.raw_path.clone(), req_id)
     }
+    if bucket_only_subresource(q.clone()) is .Some(sub) {
+        return err_resp(core.err_invalid_argument("The specified subresource is not valid for an object resource: ?$sub"), req)
+    }
     if core.query_has(q.clone(), "uploads") {
-        if method == "POST" { return op_create_multipart_upload(mut st, req, now, req_id) }
+        if method == "POST" { return op_create_multipart_upload(mut st, cfg, req, now, req_id) }
         return err_resp(core.err_method_not_allowed(), req)
     }
     if core.query_has(q.clone(), "uploadId") {
@@ -94,6 +119,9 @@ fn route(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> R
             return err_resp(core.err_invalid_argument("partNumber is required"), req)
         }
         return err_resp(core.err_method_not_allowed(), req)
+    }
+    if method == "PUT" && core.query_has(q.clone(), "partNumber") {
+        return err_resp(core.err_invalid_argument("uploadId is required when specifying partNumber"), req)
     }
     if method == "GET" || method == "HEAD" {
         return op_get_object(st, cfg, req)
@@ -113,22 +141,39 @@ fn route(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> R
     err_resp(core.err_method_not_allowed(), req)
 }
 
-/// Full request pipeline. Never fails: storage errors become 500 InternalError responses.
-pub fn dispatch(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> Resp needs { std.sys.Fs } {
+fn maybe_apply_cors(st: ServerState, req: Req, move r: Resp) -> Resp {
+    if !req.bucket.is_empty() {
+        return apply_cors(st, req, move r)
+    }
+    r
+}
+
+/// Full request pipeline returning both the HTTP response and an optional UI-only `SigV4Diag`
+/// snapshot on authentication failure. Never fails: storage errors become 500 responses.
+pub fn dispatch_with_diag(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> (Resp, Option<SigV4Diag>) needs { std.sys.Fs } {
     if !req.decode_ok {
-        return resp_error(core.err_incomplete_body(), req.raw_path.clone(), req_id)
+        return (resp_error(core.err_incomplete_body(), req.raw_path.clone(), req_id), .None)
     }
     // CORS preflight is unauthenticated (browsers never sign OPTIONS).
     if req.method == "OPTIONS" {
-        return op_cors_preflight(st, req)
+        return (op_cors_preflight(st, req), .None)
     }
-    if authenticate(cfg.clone(), req, now) is .Some(err) {
-        return resp_error(err, req.raw_path.clone(), req_id)
+    let (auth_err, diag) = authenticate_with_diag(cfg.clone(), req, req_id.clone(), now)
+    if auth_err is .Some(err) {
+        let r: Resp = resp_error(err, req.raw_path.clone(), req_id)
+        return (maybe_apply_cors(st, req, move r), diag)
     }
     if check_header_policy(cfg.clone(), req) is .Some(err) {
-        return resp_error(err, req.raw_path.clone(), req_id)
+        let r: Resp = resp_error(err, req.raw_path.clone(), req_id)
+        return (maybe_apply_cors(st, req, move r), .None)
     }
     let r: Resp = route(cfg.clone(), mut st, req, req_id, now)
     let patched: Resp = patch_error_request_id(move r, req_id.clone())
-    apply_cors(st, req, move patched)
+    (maybe_apply_cors(st, req, move patched), .None)
+}
+
+/// Full request pipeline. Never fails: storage errors become 500 InternalError responses.
+pub fn dispatch(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> Resp needs { std.sys.Fs } {
+    let (r, _diag) = dispatch_with_diag(cfg, mut st, req, req_id, now)
+    r
 }

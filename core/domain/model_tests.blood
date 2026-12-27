@@ -20,9 +20,15 @@ test "data state JSON round trip" {
         }],
     }
     let encoded: str = std.json.encode(state)
-    let decoded: DataState = std.json.decode<DataState>(encoded) ?? empty_state()
+    let decoded: DataState = std.json.decode<DataState>(encoded)?
     assert decoded == state
     let f: FormatFile = FormatFile { format_version: 1, product: "bloodfs", created_with: "0.1.0" }
-    let fenced: FormatFile = std.json.decode<FormatFile>(std.json.encode(f)) ?? f
+    let fenced: FormatFile = std.json.decode<FormatFile>(std.json.encode(f))?
     assert fenced == f
+}
+
+test "ObjectMeta decodes legacy formatVersion 1 JSON without created_at" {
+    let legacy: str = r#"{"bucket":"app","key":"old.txt","size":3,"etag":"abc","content_type":"text/plain","last_modified":1700000000,"headers":[],"user_meta":[],"checksums":[],"checksum_type":"","storage_class":"STANDARD","part_count":0,"part_sizes":[],"part_checksums":[]}"#
+    let o: ObjectMeta = std.json.decode<ObjectMeta>(legacy)?
+    assert o.key == "old.txt" && o.last_modified == 1700000000 && o.created_at == 0
 }

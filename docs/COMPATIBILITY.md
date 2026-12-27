@@ -139,8 +139,7 @@ above. No bucket or object versioning exists; overwrites replace the stored obje
 - AWS CLI `2.40.3` (CRT client) for uploads including `aws-chunked` trailers.
 - Additional suites (raw SigV4 vectors, boto3, AWS SDK for JavaScript, presigned URLs,
   CORS) are part of the contract test plan under `tests/contract/`; see that directory
-  and CI (`contract.yml`, `upgrade.yml`) for what currently runs.
+  and CI (`ci.yml`) for what currently runs.
 
 Report missing operations or behavior differences as GitHub issues with the exact
-request, expected S3/R2 response, and observed BloodFS response. See
-[CLEAN-ROOM.md](CLEAN-ROOM.md) for the sources used to define compatibility.
+request, expected S3/R2 response, and observed BloodFS response.
