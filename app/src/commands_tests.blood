@@ -208,7 +208,7 @@ test "contract document identity, operations and commands" {
     assert join_csv(doc.exitCodes) == "0, 1, 2, 3, 4, 5"
     assert join_csv(doc.operations) == "ListBuckets, CreateBucket, HeadBucket, DeleteBucket, GetBucketLocation, PutBucketCors, GetBucketCors, DeleteBucketCors, ListObjectsV2, ListObjects, PutObject, GetObject, HeadObject, DeleteObject, DeleteObjects, CopyObject, CreateMultipartUpload, UploadPart, ListParts, CompleteMultipartUpload, AbortMultipartUpload, ListMultipartUploads"
     assert join_csv(doc.operations).contains("ListObjectsV2") && join_csv(doc.operations).contains("PutObject")
-    assert join_csv(doc.envVars) == "BLOODFS_PROFILE, BLOODFS_ACCESS_KEY, BLOODFS_SECRET_KEY, BLOODFS_REGION, BLOODFS_DATA_DIR, BLOODFS_PORT, BLOODFS_HOST, BLOODFS_BUCKETS, BLOODFS_LOG_FORMAT, BLOODFS_MAX_BODY_BYTES, BLOODFS_MAX_HEAD_BYTES, BLOODFS_MAX_HEADERS, BLOODFS_CLOCK_SKEW_SECONDS, BLOODFS_AUTO_MIGRATE, BLOODFS_UI, BLOODFS_UI_PORT, BLOODFS_PUBLIC_ENDPOINT"
+    assert join_csv(doc.envVars) == "BLOODFS_PROFILE, BLOODFS_ACCESS_KEY, BLOODFS_SECRET_KEY, BLOODFS_REGION, BLOODFS_DATA_DIR, BLOODFS_PORT, BLOODFS_HOST, BLOODFS_BUCKETS, BLOODFS_LOG_FORMAT, BLOODFS_MAX_BODY_BYTES, BLOODFS_MAX_HEAD_BYTES, BLOODFS_MAX_HEADERS, BLOODFS_CLOCK_SKEW_SECONDS, BLOODFS_AUTO_MIGRATE, BLOODFS_UI, BLOODFS_UI_PORT, BLOODFS_PUBLIC_ENDPOINT, BLOODFS_DURABILITY"
     assert doc.mcpTools.len() == 0
     assert join_csv(doc.formats) == "s3, r2"
 }
@@ -343,6 +343,15 @@ test "BF-019 and BF-014 config validation helpers" {
     assert parse_public_endpoint("http://user@s3.local:9000") == .None
     assert parse_public_endpoint("http://s3.local:70000") == .None
 
+    assert parse_durability("strict") == .Some(.Strict)
+    assert parse_durability("Ordered") == .Some(.Ordered)
+    assert parse_durability(" relaxed ") == .Some(.Relaxed)
+    assert parse_durability("fast") == .None
+    assert durability_name(.Strict) == "strict" && durability_name(.Ordered) == "ordered" && durability_name(.Relaxed) == "relaxed"
+    assert durability_check(.Strict).status == "ok"
+    assert durability_check(.Ordered).status == "ok"
+    assert durability_check(.Relaxed).status == "warn"
+
     provide { std.sys.Env.Empty } {
         let c_unk: Config = resolve_config(["--prot=9001".clone()])
         assert !c_unk.error.is_empty() && c_unk.error.contains("unknown flag")
@@ -354,5 +363,10 @@ test "BF-019 and BF-014 config validation helpers" {
         assert !c_zero_body.error.is_empty()
         let c_ok: Config = resolve_config(["serve".clone(), "--ui-port".clone(), "9002".clone(), "--public-endpoint".clone(), "http://s3.local:9000".clone()])
         assert c_ok.error.is_empty() && c_ok.ui_port == 9002 && c_ok.public_endpoint == "http://s3.local:9000"
+        assert c_ok.durability is .Ordered
+        let c_rel: Config = resolve_config(["serve".clone(), "--durability".clone(), "relaxed".clone()])
+        assert c_rel.error.is_empty() && c_rel.durability is .Relaxed
+        let c_bad: Config = resolve_config(["serve".clone(), "--durability=fast".clone()])
+        assert !c_bad.error.is_empty() && c_bad.error.contains("invalid durability")
     }
 }

@@ -55,6 +55,7 @@ struct ServerStartEvent {
     pub uiPort: u16
     pub dataDir: str
     pub dataFormat: u64
+    pub durability: str
 }
 
 @derive(std.Json)
@@ -134,6 +135,19 @@ fn serve_main(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     serve_run(cfg)
 }
 
+/// Releases the shared server state after both the S3 and UI listeners have stopped. On the last
+/// reference, compacts the metadata WAL into `index.json` so a clean stop leaves a complete
+/// snapshot and no pending WAL.
+fn release_server_state(move shared: std.sync.Shared<std.sync.Mutex<ServerState>>) needs { std.sys.Fs } {
+    match std.sync.Shared.try_unwrap_mutex<ServerState>(move shared) {
+        std.Result.Ok { value } => {
+            let final_state: ServerState = value
+            let _ = store.close(mut final_state.store)
+        }
+        std.Result.Err { error } => std.sync.Shared.release_mutex<ServerState>(move error),
+    }
+}
+
 /// Runs the S3 server on the main task and the optional web UI (port 9001) as a scoped sibling
 /// task that shares the same state. When the S3 server returns (signal/drain), the UI task is
 /// cancelled and joined. If the UI port cannot be bound, S3 keeps serving without the UI.
@@ -155,7 +169,7 @@ fn serve_with_ui(cfg: Config, move shared: std.sync.Shared<std.sync.Mutex<Server
         std.tasks.Task.cancel(move ui_task)
         r
     }
-    std.sync.Shared.release_mutex(move shared)
+    release_server_state(move shared)
     s3_ok
 }
 
@@ -164,7 +178,7 @@ fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     let st_store: store.Store = if cfg.memory {
         store.memory()
     } else {
-        match store.try_open(cfg.data_dir.clone()) {
+        match store.try_open_with(cfg.data_dir.clone(), cfg.durability) {
             .Ok(s) => s,
             .Err(msg) => {
                 std.sys.Stdio.eprintln("bloodfs: cannot open data directory '${cfg.data_dir}': $msg")
@@ -206,10 +220,11 @@ fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
             uiPort: cfg.ui_port,
             dataDir: data_label.clone(),
             dataFormat: core.DATA_FORMAT_VERSION,
+            durability: durability_name(cfg.durability),
         }
         stdout_line("${std.json.encode(ev)}\n")
     } else {
-        stdout_line("bloodfs ${core.BUILD_VERSION} (Blood ${core.BLOOD_VERSION}) · profile=${core.profile_name(cfg.profile)} · region=$region_name · http://${cfg.host}:${cfg.port} · data=$data_label · format=${core.DATA_FORMAT_VERSION}\n")
+        stdout_line("bloodfs ${core.BUILD_VERSION} (Blood ${core.BLOOD_VERSION}) · profile=${core.profile_name(cfg.profile)} · region=$region_name · http://${cfg.host}:${cfg.port} · data=$data_label · format=${core.DATA_FORMAT_VERSION} · durability=${durability_name(cfg.durability)}\n")
         if cfg.ui {
             stdout_line("web ui: http://${cfg.host}:${cfg.ui_port} (disable with --no-ui or BLOODFS_UI=off)\n")
         }
@@ -229,7 +244,7 @@ fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
         let r: bool = provide { S3Handler(cfg.clone(), shared) } {
             platform.serve_service(listener, signals, opts)
         }
-        std.sync.Shared.release_mutex(move shared)
+        release_server_state(move shared)
         r
     }
     signals.close() ?? ()

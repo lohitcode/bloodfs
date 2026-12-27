@@ -939,7 +939,7 @@ fn ui_put_object(cfg: Config, mut st: ServerState, query: str, body: [u8], now: 
         part_checksums: [],
     }
     let etag: str = meta.etag.clone()
-    if !store.put_object(mut st.store, bucket.clone(), meta, copy_slice(body)) {
+    if !store.put_object(mut st.store, bucket.clone(), meta, body) {
         return ui_json_error(500, "InternalError: could not store the object.".clone())
     }
     ui_json(200, UiPutResponse { ok: true, bucket: bucket.clone(), key: key.clone(), etag: etag, size: body.len() })

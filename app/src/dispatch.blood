@@ -158,7 +158,11 @@ pub fn dispatch_with_diag(cfg: Config, mut st: ServerState, req: Req, req_id: st
     if req.method == "OPTIONS" {
         return (op_cors_preflight(st, req), .None)
     }
+    let prof_auth_start: u64 = if cfg.profile_ops { std.perf.now_ns() } else { 0u64 }
     let (auth_err, diag) = authenticate_with_diag(cfg.clone(), req, req_id.clone(), now)
+    if cfg.profile_ops {
+        st.prof_auth_ns = std.perf.now_ns() - prof_auth_start
+    }
     if auth_err is .Some(err) {
         let r: Resp = resp_error(err, req.raw_path.clone(), req_id)
         return (maybe_apply_cors(st, req, move r), diag)
@@ -167,7 +171,11 @@ pub fn dispatch_with_diag(cfg: Config, mut st: ServerState, req: Req, req_id: st
         let r: Resp = resp_error(err, req.raw_path.clone(), req_id)
         return (maybe_apply_cors(st, req, move r), .None)
     }
+    let prof_route_start: u64 = if cfg.profile_ops { std.perf.now_ns() } else { 0u64 }
     let r: Resp = route(cfg.clone(), mut st, req, req_id, now)
+    if cfg.profile_ops {
+        st.prof_route_ns = std.perf.now_ns() - prof_route_start
+    }
     let patched: Resp = patch_error_request_id(move r, req_id.clone())
     (maybe_apply_cors(st, req, move patched), .None)
 }

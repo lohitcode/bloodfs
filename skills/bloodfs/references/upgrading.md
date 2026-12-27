@@ -59,7 +59,7 @@ Compose uses `ghcr.io/lohitcode/bloodfs:0.1` (moving patch tag) with volume
 
 ## Rules for agents
 
-- **Never edit data-directory files by hand** (`format.json`, `index.json`,
+- **Never edit data-directory files by hand** (`format.json`, `index.json`, `index.wal`,
   `objects/`, `uploads/`). Only S3 operations and `bloodfs migrate` may change them.
 - **Never run `migrate` while a server is running.** It exits `4` (data locked); stop
   the server first. One server per data directory.

@@ -61,7 +61,12 @@ test "disk store: atomic persist and reopen" {
         let slot: str = blob_slot_object("app", "k/one.txt")
         assert slot.starts_with("objects/app/") && slot.len() == "objects/app/".len + 2 + 1 + 2 + 1 + 64
         assert std.sys.Fs.exists("/data/format.json") ?? false
+        // Mutations before compaction live in the WAL; a clean close compacts to index.json.
+        assert std.sys.Fs.exists("/data/index.wal") ?? false
+        assert !(std.sys.Fs.exists("/data/index.json") ?? true)
+        assert close(mut s2)
         assert std.sys.Fs.exists("/data/index.json") ?? false
+        assert !(std.sys.Fs.exists("/data/index.wal") ?? true)
         assert std.sys.Fs.exists("/data/$slot") ?? false
         // delete_object removes payload blob as well as metadata.
         assert delete_object(mut s2, "app", "k/one.txt")
@@ -206,31 +211,195 @@ test "zero-byte and trailing-slash marker round-trip" {
     }
 }
 
-test "delete_bucket returns 3 on persist failure and preserves RAM state" {
+test "delete_bucket returns 3 on WAL append failure and preserves RAM state" {
     provide { std.sys.MemFs } {
         let s: Store = open("/fail-persist")
         assert create_bucket(mut s, "app", 10)
-        // Replace index.json with a non-empty directory so atomic rename over index.json fails.
-        let _ = try { std.sys.Fs.remove("/fail-persist/index.json")?; true } catch { _ => false }
-        let _ = try { std.sys.Fs.make_dir_all("/fail-persist/index.json/block")?; true } catch { _ => false }
+        // Replace index.wal with a non-empty directory so Append open fails.
+        let _ = try { std.sys.Fs.remove("/fail-persist/index.wal")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all("/fail-persist/index.wal/block")?; true } catch { _ => false }
         assert delete_bucket(mut s, "app") == 3
         assert bucket_exists(s, "app")
-        // Also verify delete_object and drop_upload refuse to delete RAM/blobs when persist fails.
-        let _ = try { std.sys.Fs.remove_tree("/fail-persist/index.json")?; true } catch { _ => false }
+        // Also verify delete_object and drop_upload refuse to delete RAM/blobs when the WAL fails.
+        let _ = try { std.sys.Fs.remove_tree("/fail-persist/index.wal")?; true } catch { _ => false }
         assert put_object(mut s, "app", sample_meta("app", "k.txt", "e1", 2), std.bytes.of_str("hi"))
         let slot: str = blob_slot_object("app", "k.txt")
         assert create_upload(mut s, sample_upload("app", "u9", "big"))
         let p1: core.PartMeta = core.PartMeta { part_number: 1, size: 3, etag: "ep", last_modified: 11, checksums: [] }
         assert put_part(mut s, "app", "u9", p1, std.bytes.of_str("abc"))
         let pslot: str = blob_slot_part("app", "u9", 1)
-        let _ = try { std.sys.Fs.remove("/fail-persist/index.json")?; true } catch { _ => false }
-        let _ = try { std.sys.Fs.make_dir_all("/fail-persist/index.json/block")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.remove("/fail-persist/index.wal")?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all("/fail-persist/index.wal/block")?; true } catch { _ => false }
         assert !delete_object(mut s, "app", "k.txt")
         assert get_object(s, "app", "k.txt") is .Some(_)
         assert std.sys.Fs.exists("/fail-persist/$slot") ?? false
         assert !drop_upload(mut s, "app", "u9")
         assert get_upload(s, "app", "u9") is .Some(_)
         assert std.sys.Fs.exists("/fail-persist/$pslot") ?? false
+    }
+}
+
+test "WAL replay across reopen: objects, overwrite, delete, uploads, CORS" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/wal-replay")
+        assert create_bucket(mut s, "app", 10)
+        let first: core.ObjectMeta = sample_meta("app", "k.txt", "e1", 3)
+        assert put_object(mut s, "app", first, std.bytes.of_str("one"))
+        let second: core.ObjectMeta = core.ObjectMeta { last_modified: 250, ..sample_meta("app", "k.txt", "e2", 3) }
+        assert put_object(mut s, "app", second, std.bytes.of_str("two"))
+        assert put_object(mut s, "app", sample_meta("app", "gone.txt", "e3", 3), std.bytes.of_str("del"))
+        assert delete_object(mut s, "app", "gone.txt")
+        assert set_bucket_cors(mut s, "app", [core.CorsRule { id: "", allowed_origins: ["*"], allowed_methods: ["GET"], allowed_headers: [], expose_headers: [], max_age_seconds: 60 }])
+        assert create_upload(mut s, sample_upload("app", "u1", "big.bin"))
+        let p1: core.PartMeta = core.PartMeta { part_number: 1, size: 3, etag: "e1", last_modified: 12, checksums: [] }
+        assert put_part(mut s, "app", "u1", p1, std.bytes.of_str("one"))
+
+        let s2: Store = open("/wal-replay")
+        assert bucket_exists(s2, "app")
+        if get_object(s2, "app", "k.txt") is .Some(o) {
+            assert o.etag == "e2" && o.last_modified == 250
+            // Overwrite preserved the original created_at (100 from sample_meta's last_modified).
+            assert o.created_at == 100
+        } else { assert false }
+        if read_object_bytes(s2, "app", "k.txt") is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "two"
+        } else { assert false }
+        assert get_object(s2, "app", "gone.txt") == .None
+        assert read_object_bytes(s2, "app", "gone.txt") == .None
+        assert get_bucket_cors(s2, "app") is .Some(r) && r.len() == 1
+        if get_upload(s2, "app", "u1") is .Some(u) {
+            assert u.parts.len() == 1 && u.parts[0].etag == "e1"
+        } else { assert false }
+        if read_part_bytes(s2, "app", "u1", 1) is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "one"
+        } else { assert false }
+
+        // Appending a drop on top of replayed WAL state persists across another reopen.
+        assert drop_upload(mut s2, "app", "u1")
+        let s3: Store = open("/wal-replay")
+        assert get_upload(s3, "app", "u1") == .None
+        assert !(std.sys.Fs.exists("/wal-replay/uploads/app/u1") ?? true)
+    }
+}
+
+test "WAL torn-tail recovery truncates to last valid frame and keeps appending" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/wal-torn")
+        assert create_bucket(mut s, "app", 10)
+        assert put_object(mut s, "app", sample_meta("app", "a.txt", "e1", 1), std.bytes.of_str("a"))
+        assert put_object(mut s, "app", sample_meta("app", "b.txt", "e2", 1), std.bytes.of_str("b"))
+        let path: str = "/wal-torn/index.wal"
+        let raw_opt: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(path.clone())?) } catch { _ => .None }
+        let .Some(raw) = raw_opt else { assert false; return () }
+        // Append a truncated final frame (length says 50 bytes, only 6 present).
+        let damaged: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 14)
+        damaged.push_bytes(raw.view_of())
+        damaged.push_u32_be(50u32)
+        damaged.push_u32_be(0u32)
+        damaged.push_bytes(std.bytes.of_str("{torn").view_of())
+        let wrote: bool = try {
+            std.sys.Fs.write(path.clone(), std.bytes.Bytes.into_vec(move damaged))?
+            true
+        } catch { _ => false }
+        assert wrote
+
+        // Reopen replays the valid frames, discards the torn tail, and allows new appends.
+        let s2: Store = open("/wal-torn")
+        assert get_object(s2, "app", "a.txt") is .Some(_)
+        assert get_object(s2, "app", "b.txt") is .Some(_)
+        assert put_object(mut s2, "app", sample_meta("app", "c.txt", "e3", 1), std.bytes.of_str("c"))
+        let s3: Store = open("/wal-torn")
+        assert get_object(s3, "app", "c.txt") is .Some(_)
+
+        // A corrupt CRC in the last frame also stops replay at the previous valid record.
+        let s4: Store = open("/wal-crc")
+        assert create_bucket(mut s4, "app", 10)
+        assert put_object(mut s4, "app", sample_meta("app", "keep.txt", "e1", 1), std.bytes.of_str("k"))
+        assert put_object(mut s4, "app", sample_meta("app", "drop.txt", "e2", 1), std.bytes.of_str("d"))
+        let crc_path: str = "/wal-crc/index.wal"
+        let crc_raw_opt: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(crc_path.clone())?) } catch { _ => .None }
+        let .Some(crc_raw) = crc_raw_opt else { assert false; return () }
+        if crc_raw.len() > 9 {
+            crc_raw[crc_raw.len() - 1] = crc_raw[crc_raw.len() - 1] ^ 0x01u8
+        }
+        let wrote2: bool = try {
+            std.sys.Fs.write(crc_path.clone(), crc_raw)?
+            true
+        } catch { _ => false }
+        assert wrote2
+        let s5: Store = open("/wal-crc")
+        assert get_object(s5, "app", "keep.txt") is .Some(_)
+        assert get_object(s5, "app", "drop.txt") == .None
+    }
+}
+
+test "WAL auto-compacts at threshold into index.json" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/wal-compact")
+        assert create_bucket(mut s, "app", 10)
+        let total: u64 = WAL_COMPACT_ENTRIES + 20
+        for i in 0..total {
+            let key: str = "k-${i}"
+            assert put_object(mut s, "app", sample_meta("app", key.clone(), "e", 1), std.bytes.of_str("x"))
+        }
+        assert s.wal_entries < WAL_COMPACT_ENTRIES
+        assert std.sys.Fs.exists("/wal-compact/index.json") ?? false
+        let s2: Store = open("/wal-compact")
+        assert bucket_object_count(s2, "app") == total
+        assert close(mut s2)
+        assert !(std.sys.Fs.exists("/wal-compact/index.wal") ?? true)
+        let s3: Store = open("/wal-compact")
+        assert bucket_object_count(s3, "app") == total
+        if get_object(s3, "app", "k-0") is .Some(o) {
+            assert o.size == 1 && o.etag == "e"
+        } else { assert false }
+    }
+}
+
+test "streaming object temp writes, commits atomically, and aborts" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/stream-test")
+        assert create_bucket(mut s, "app", 10)
+        let .Some(tmp) = object_stream_temp(s) else { assert false; return () }
+        assert append_object_temp(s, tmp.clone(), std.bytes.of_str("hel").view_of())
+        assert append_object_temp(s, tmp.clone(), std.bytes.of_str("lo").view_of())
+        assert commit_object_temp(s, tmp.clone(), "app", "streamed.txt")
+        assert !(std.sys.Fs.exists("/stream-test/stream.tmp") ?? true)
+        // Blob exists before metadata; metadata is attached separately after checksums are known.
+        if read_object_bytes(s, "app", "streamed.txt") is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "hello"
+        } else { assert false }
+        assert get_object(s, "app", "streamed.txt") == .None
+        assert put_object_metadata(mut s, "app", sample_meta("app", "streamed.txt", "e1", 5))
+        let s2: Store = open("/stream-test")
+        assert get_object(s2, "app", "streamed.txt") is .Some(_)
+        if read_object_bytes(s2, "app", "streamed.txt") is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "hello"
+        } else { assert false }
+        // Aborting leaves no staging file behind.
+        let .Some(tmp2) = object_stream_temp(s2) else { assert false; return () }
+        assert append_object_temp(s2, tmp2.clone(), std.bytes.of_str("partial").view_of())
+        abort_object_temp(s2, tmp2)
+        assert !(std.sys.Fs.exists("/stream-test/stream.tmp") ?? true)
+        assert read_object_bytes(s2, "app", "streamed.txt") is .Some(_)
+    }
+}
+
+test "read_object_range reads exact disk and memory ranges" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/range-test")
+        assert create_bucket(mut s, "app", 10)
+        assert put_object(mut s, "app", sample_meta("app", "data.bin", "e", 10), std.bytes.of_str("0123456789"))
+        if read_object_range(s, "app", "data.bin", 2, 4) is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "2345"
+        } else { assert false }
+        assert read_object_range(s, "app", "data.bin", 8, 5) == .None
+        let m: Store = memory()
+        assert create_bucket(mut m, "app", 10)
+        assert put_object(mut m, "app", sample_meta("app", "mem.bin", "e", 10), std.bytes.of_str("abcdefghij"))
+        if read_object_range(m, "app", "mem.bin", 5, 3) is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "fgh"
+        } else { assert false }
     }
 }
 

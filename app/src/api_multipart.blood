@@ -120,7 +120,11 @@ pub fn op_upload_part(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     if part_number < 1 || part_number > core.MAX_PART_NUMBER {
         return err_resp(core.err_invalid_argument("Part number must be an integer between 1 and 10000, inclusive"), req)
     }
+    let prof_cs_start: u64 = if cfg.profile_ops { std.perf.now_ns() } else { 0u64 }
     let (cs_alg, cs_value, cs_err) = validate_payload_checks(req)
+    if cfg.profile_ops {
+        st.prof_checksum_ns = std.perf.now_ns() - prof_cs_start
+    }
     if cs_err is .Some(e) {
         return err_resp(e, req)
     }
@@ -131,9 +135,9 @@ pub fn op_upload_part(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     if !cs_alg.is_empty() {
         checksums.push(core.Pair { name: cs_alg.clone(), value: cs_value.clone() })
     }
-    let etag: str = core.md5_hex(req.body.view_of())
-    let part: core.PartMeta = core.PartMeta { part_number, size: req.body.len(), etag: etag.clone(), last_modified: now, checksums }
-    if !store.put_part(mut st.store, req.bucket.clone(), upload_id_value.clone(), part, req.body.clone()) {
+    let etag: str = core.md5_hex(body_view(req))
+    let part: core.PartMeta = core.PartMeta { part_number, size: body_view(req).len(), etag: etag.clone(), last_modified: now, checksums }
+    if !store.put_part(mut st.store, req.bucket.clone(), upload_id_value.clone(), part, body_view(req)) {
         return err_resp(core.err_internal(), req)
     }
     let r: Resp = resp_empty(200)
@@ -238,7 +242,7 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
     if up.key != req.key {
         return err_resp(core.err_no_such_upload(), req)
     }
-    let text: str = try { std.bytes.to_str(req.body.view_of())? } catch { _ => return err_resp(core.err_malformed_xml(), req) }
+    let text: str = try { std.bytes.to_str(body_view(req))? } catch { _ => return err_resp(core.err_malformed_xml(), req) }
     let .Some(root) = core.xml_parse(text.trim()) else { return err_resp(core.err_malformed_xml(), req) }
     if root.name != "CompleteMultipartUpload" { return err_resp(core.err_malformed_xml(), req) }
     let requested: Vec<core.XmlNode> = core.xml_children(root.clone(), "Part")
@@ -315,24 +319,41 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
     if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
         return err_resp(core.err_precondition_failed(), req)
     }
-    // Assemble the object in memory (parts are already buffered by the server; total is capped).
-    let assembled: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    // Stream parts one at a time into a single staging file on disk (peak memory: one part) or,
+    // in memory mode only, into one assembled buffer. Full-object checksums are folded
+    // incrementally while each part is in hand; the multipart ETag reuses each part's stored MD5.
+    let mem_mode: bool = store.is_memory(st.store)
+    let temp_opt: Option<str> = if mem_mode { .None } else { store.object_stream_temp(st.store) }
+    if !mem_mode && temp_opt is .None {
+        return err_resp(core.err_internal(), req)
+    }
+    let assembled: std.bytes.Bytes = if mem_mode { std.bytes.Bytes.with_capacity(total) } else { std.bytes.Bytes.new() }
     let part_hexes: Vec<str> = []
     let part_sizes: Vec<u64> = []
     let part_checksums_out: Vec<core.PartChecksum> = []
     let alg: str = if core.checksum_alg_from_name(upload_alg.clone()) is .Some(a) { core.checksum_alg_name(a) } else { "".clone() }
     let ctype_eff: str = if !alg.is_empty() { checksum_type_for(alg.clone(), up.checksum_type.clone()) } else { "".clone() }
+    let full_object: bool = !alg.is_empty() && ctype_eff != "COMPOSITE"
     let composite_digests: std.bytes.Bytes = std.bytes.Bytes.new()
+    let sha1_state: std.crypto.Sha1 = std.crypto.Sha1.new()
+    let sha256_state: std.crypto.Sha256 = std.crypto.Sha256.new()
+    let crc32_state: u32 = 0u32
+    let crc32c_state: u32 = 0u32
+    let crc64_state: u64 = core.CRC64NVME_INIT
+    let loop_err: Option<core.S3Error> = .None
     for i in 0..chosen.len() {
+        if loop_err is .Some(_) { break }
         let p: core.PartMeta = chosen[i].clone()
         let xml_cs: str = expected_part_cs[i].clone()
         let .Some(pbytes) = store.read_part_bytes(st.store, req.bucket.clone(), upload_id_value.clone(), p.part_number) else {
-            return err_resp(core.err_internal(), req)
+            loop_err = .Some(core.err_internal())
+            break
         }
         if !alg.is_empty() && core.checksum_alg_from_name(alg.clone()) is .Some(a) {
             let pc_b64: str = core.checksum_base64(a, pbytes.view_of())
             if !xml_cs.is_empty() && pc_b64 != xml_cs {
-                return err_resp(core.err_invalid_part(), req)
+                loop_err = .Some(core.err_invalid_part())
+                break
             }
             part_checksums_out.push(core.PartChecksum { part_number: p.part_number, alg: alg.clone(), value: pc_b64.clone() })
             if ctype_eff == "COMPOSITE" {
@@ -341,11 +362,30 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
                 }
             }
         }
-        assembled.push_bytes(pbytes.view_of())
-        part_hexes.push(core.md5_hex(pbytes.view_of()))
+        if full_object {
+            if alg == "CRC32" { crc32_state = core.crc32_from(crc32_state, pbytes.view_of()) }
+            else if alg == "CRC32C" { crc32c_state = core.crc32c_from(crc32c_state, pbytes.view_of()) }
+            else if alg == "CRC64NVME" { crc64_state = core.crc64nvme_update(mut crc64_state, pbytes.view_of()) }
+            else if alg == "SHA1" { sha1_state.update(pbytes.view_of()) }
+            else if alg == "SHA256" { sha256_state.update(pbytes.view_of()) }
+        }
+        if temp_opt is .Some(temp_path) {
+            if !store.append_object_temp(st.store, temp_path.clone(), pbytes.view_of()) {
+                loop_err = .Some(core.err_internal())
+                break
+            }
+        } else {
+            assembled.push_bytes(pbytes.view_of())
+        }
+        part_hexes.push(p.etag.clone())
         part_sizes.push(pbytes.len())
     }
-    let final_bytes: Vec<u8> = std.bytes.Bytes.into_vec(move assembled)
+    if loop_err is .Some(e) {
+        if temp_opt is .Some(temp_path) {
+            store.abort_object_temp(st.store, temp_path)
+        }
+        return err_resp(e, req)
+    }
     let etag: str = core.multipart_etag(part_hexes)
     let checksums: Vec<core.Pair> = []
     let checksum_type: str = ""
@@ -355,14 +395,29 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
             checksums.push(core.Pair { name: alg.clone(), value: "${base}-${part_sizes.len()}" })
             checksum_type = "COMPOSITE".clone()
         } else {
-            checksums.push(core.Pair { name: alg.clone(), value: core.checksum_base64(a, final_bytes.view_of()) })
+            let value: str = if alg == "CRC32" {
+                core.crc32_u32_base64(crc32_state)
+            } else if alg == "CRC32C" {
+                core.crc32c_u32_base64(crc32c_state)
+            } else if alg == "CRC64NVME" {
+                core.crc64nvme_u64_base64(core.crc64nvme_finish(crc64_state))
+            } else if alg == "SHA1" {
+                let digest: [u8; 20] = sha1_state.finish()
+                core.base64_encode(digest)
+            } else if alg == "SHA256" {
+                let digest: [u8; 32] = sha256_state.finish()
+                core.base64_encode(digest)
+            } else {
+                "".clone()
+            }
+            checksums.push(core.Pair { name: alg.clone(), value })
             checksum_type = "FULL_OBJECT".clone()
         }
     }
     let meta: core.ObjectMeta = core.ObjectMeta {
         bucket: req.bucket.clone(),
         key: req.key.clone(),
-        size: final_bytes.len(),
+        size: total,
         etag: etag.clone(),
         content_type: up.content_type.clone(),
         last_modified: now,
@@ -375,8 +430,18 @@ pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, 
         part_sizes,
         part_checksums: part_checksums_out,
     }
-    if !store.put_object(mut st.store, req.bucket.clone(), meta, final_bytes) {
-        return err_resp(core.err_internal(), req)
+    if temp_opt is .Some(temp_path) {
+        if !store.commit_object_temp(st.store, temp_path.clone(), req.bucket.clone(), req.key.clone()) {
+            return err_resp(core.err_internal(), req)
+        }
+        if !store.put_object_metadata(mut st.store, req.bucket.clone(), meta) {
+            return err_resp(core.err_internal(), req)
+        }
+    } else {
+        let final_bytes: Vec<u8> = std.bytes.Bytes.into_vec(move assembled)
+        if !store.put_object(mut st.store, req.bucket.clone(), meta, final_bytes.view_of()) {
+            return err_resp(core.err_internal(), req)
+        }
     }
     let _ = store.drop_upload(mut st.store, req.bucket.clone(), upload_id_value.clone())
     let location: str = if !cfg.public_endpoint.is_empty() {

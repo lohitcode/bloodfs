@@ -29,7 +29,7 @@ fn validate_payload_checks(req: Req) -> (str, str, Option<core.S3Error>) {
     if verify_content_md5(req) is .Some(e) { return ("".clone(), "".clone(), .Some(e)) }
     let cs: ChecksumInfo = extract_checksum(req)
     if cs.error is .Some(e) { return ("".clone(), "".clone(), .Some(e.clone())) }
-    if verify_checksums(cs.clone(), req.body.view_of()) is .Some(e) {
+    if verify_checksums(cs.clone(), body_view(req)) is .Some(e) {
         return ("".clone(), "".clone(), .Some(e))
     }
     (cs.alg, cs.value, .None)
@@ -42,10 +42,14 @@ pub fn op_put_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Re
     if !core.valid_key(req.key.clone(), core.MAX_KEY_BYTES) {
         return err_resp(core.err_key_too_long(), req)
     }
-    if req.body.len() > core.MAX_SINGLE_PUT {
+    if body_view(req).len() > core.MAX_SINGLE_PUT {
         return err_resp(core.err_entity_too_large(), req)
     }
+    let prof_cs_start: u64 = if cfg.profile_ops { std.perf.now_ns() } else { 0u64 }
     let (cs_alg, cs_value, cs_err) = validate_payload_checks(req)
+    if cfg.profile_ops {
+        st.prof_checksum_ns = std.perf.now_ns() - prof_cs_start
+    }
     if cs_err is .Some(e) {
         return err_resp(e, req)
     }
@@ -71,9 +75,9 @@ pub fn op_put_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Re
         checksums.push(core.Pair { name: cs_alg.clone(), value: cs_value.clone() })
         checksum_type = "FULL_OBJECT".clone()
     }
-    let meta: core.ObjectMeta = build_object_meta(req, req.bucket.clone(), req.key.clone(), req.body.view_of(), now, request_content_type(req), collect_system_headers(req), user_meta, checksums, checksum_type, request_storage_class(req))
+    let meta: core.ObjectMeta = build_object_meta(req, req.bucket.clone(), req.key.clone(), body_view(req), now, request_content_type(req), collect_system_headers(req), user_meta, checksums, checksum_type, request_storage_class(req))
     let etag: str = meta.etag.clone()
-    if !store.put_object(mut st.store, req.bucket.clone(), meta, req.body.clone()) {
+    if !store.put_object(mut st.store, req.bucket.clone(), meta, body_view(req)) {
         return err_resp(core.err_internal(), req)
     }
     let r: Resp = resp_empty(200)
@@ -189,13 +193,10 @@ pub fn op_get_object(st: ServerState, cfg: Config, req: Req) -> Resp needs { std
         if is_head {
             r.headers.push(hdr("Content-Length", "$plen"))
         } else if plen > 0 {
-            let .Some(data) = store.read_object_bytes(st.store, req.bucket.clone(), req.key.clone()) else {
+            let .Some(data) = store.read_object_range(st.store, req.bucket.clone(), req.key.clone(), start, plen) else {
                 return err_resp(core.err_internal(), req)
             }
-            if start + plen > data.len() {
-                return err_resp(core.err_internal(), req)
-            }
-            r.body = copy_slice(data.view_of()[start..start + plen])
+            r.body = data
         }
         return r
     }
@@ -241,15 +242,20 @@ pub fn op_get_object(st: ServerState, cfg: Config, req: Req) -> Resp needs { std
     if is_head {
         r.headers.push(hdr("Content-Length", "$range_len"))
     } else if range_len > 0 {
-        let .Some(data) = store.read_object_bytes(st.store, req.bucket.clone(), req.key.clone()) else {
-            return err_resp(core.err_internal(), req)
+        if !partial && range_len == size {
+            let .Some(data) = store.read_object_bytes(st.store, req.bucket.clone(), req.key.clone()) else {
+                return err_resp(core.err_internal(), req)
+            }
+            if data.len() < size {
+                return err_resp(core.err_internal(), req)
+            }
+            r.body = data
+        } else {
+            let .Some(data) = store.read_object_range(st.store, req.bucket.clone(), req.key.clone(), range_start, range_len) else {
+                return err_resp(core.err_internal(), req)
+            }
+            r.body = data
         }
-        let start_idx: u64 = range_start
-        let end_idx: u64 = range_start + range_len
-        if end_idx > data.len() {
-            return err_resp(core.err_internal(), req)
-        }
-        r.body = copy_slice(data.view_of()[start_idx..end_idx])
     }
     r
 }
@@ -300,10 +306,10 @@ pub fn op_delete_objects(mut st: ServerState, req: Req) -> Resp needs { std.sys.
     }
     if verify_content_md5(req) is .Some(e) { return err_resp(e, req) }
     if cs.error is .Some(e) { return err_resp(e, req) }
-    if verify_checksums(cs.clone(), req.body.view_of()) is .Some(e) {
+    if verify_checksums(cs.clone(), body_view(req)) is .Some(e) {
         return err_resp(e, req)
     }
-    let text: str = try { std.bytes.to_str(req.body.view_of())? } catch { _ => return err_resp(core.err_malformed_xml(), req) }
+    let text: str = try { std.bytes.to_str(body_view(req))? } catch { _ => return err_resp(core.err_malformed_xml(), req) }
     let .Some(root) = core.xml_parse(text.trim()) else { return err_resp(core.err_malformed_xml(), req) }
     if root.name != "Delete" { return err_resp(core.err_malformed_xml(), req) }
     let objects: Vec<core.XmlNode> = core.xml_children(root.clone(), "Object")
@@ -416,7 +422,7 @@ pub fn op_copy_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     }
     let meta: core.ObjectMeta = build_object_meta(req, req.bucket.clone(), req.key.clone(), data.view_of(), now, content_type, headers, user_meta, [], "".clone(), storage_class)
     let etag: str = meta.etag.clone()
-    if !store.put_object(mut st.store, req.bucket.clone(), meta, data) {
+    if !store.put_object(mut st.store, req.bucket.clone(), meta, data.view_of()) {
         return err_resp(core.err_internal(), req)
     }
     let xml: str = "<CopyObjectResult xmlns=\"$S3_XMLNS\">${etag_xml(etag)}\n<LastModified>${core.iso8601(now)}</LastModified></CopyObjectResult>"

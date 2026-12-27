@@ -159,7 +159,7 @@ Checks are independent: an exception marks that row `fail` and continues. AWS CL
 | Listen | `BLOODFS_HOST=0.0.0.0`, `BLOODFS_PORT=9000` | `S3_LISTEN_ADDR=:9000` |
 | Credentials | `BLOODFS_ACCESS_KEY=benchkey`, `BLOODFS_SECRET_KEY=benchsecret` | `S3_ACCOUNT_ADMIN=benchkey:benchsecret` (`S3_ACCOUNT_<NAME>=<access>:<secret>`) |
 | Pre-created bucket | `BLOODFS_BUCKETS=bench` | `S3_BUCKETS=bench` |
-| Profile / logs | `BLOODFS_PROFILE` unset (default `s3`), `BLOODFS_LOG_FORMAT=text` | — (fixed) |
+| Profile / logs / durability | `BLOODFS_PROFILE` unset (default `s3`), `BLOODFS_LOG_FORMAT=text`, `BLOODFS_DURABILITY` unset (default `ordered`) | — (fixed) |
 | CORS | off until the `cors_preflight` check calls `PutBucketCors` | disabled by default; enabled only in the throwaway aux container via `S3_CORS_ALLOWED_ORIGINS=http://localhost:3000` |
 | Limits | `--cpus 2 --memory 1g --memory-swap 1g --no-healthcheck` | same |
 | Auxiliary container | `BLOODFS_PROFILE=r2`, host port `19010` | `S3_CORS_ALLOWED_ORIGINS=http://localhost:3000`, host port `19011` |

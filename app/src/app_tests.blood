@@ -54,7 +54,7 @@ test "parse_request strips aws-chunked from content-encoding" {
     let headers: str = "Host: localhost\r\nContent-Encoding: aws-chunked\r\nx-amz-decoded-content-length: 5\r\n"
     let req: Req = parse_request("PUT".clone(), "/b/k".clone(), headers, std.bytes.of_str("5\r\nhello\r\n0\r\n\r\n").view_of())
     assert req.was_chunked && req.decode_ok
-    assert (std.bytes.to_str(req.body.view_of()) ?? "") == "hello"
+    assert (std.bytes.to_str(body_view(req)) ?? "") == "hello"
     assert req.content_encoding == ""
     let headers2: str = "Host: localhost\r\nContent-Encoding: gzip, aws-chunked\r\n"
     let req2: Req = parse_request("PUT".clone(), "/b/k".clone(), headers2, std.bytes.of_str("0\r\n\r\n").view_of())
@@ -221,7 +221,7 @@ test "BF-013 chunked trailing garbage, invalid decoded length and multi-checksum
     let req_dual: Req = parse_request("PUT".clone(), "/b/k".clone(), dual_hdrs, std.bytes.of_str("hi").view_of())
     let cs_dual: ChecksumInfo = extract_checksum(req_dual.clone())
     assert cs_dual.error is .None && cs_dual.pairs.len() == 2
-    if verify_checksums(cs_dual, req_dual.body.view_of()) is .Some(e) {
+    if verify_checksums(cs_dual, body_view(req_dual)) is .Some(e) {
         assert e.status == 400 && e.code == "BadDigest" && e.message.contains("SHA256")
     } else {
         assert false

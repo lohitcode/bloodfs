@@ -213,7 +213,7 @@ pub fn verify_content_md5(req: Req) -> Option<core.S3Error> {
             return .Some(core.err_invalid_digest())
         }
         if raw.len() != 16 { return .Some(core.err_invalid_digest()) }
-        let digest: [u8; 16] = core.md5_raw(req.body.view_of())
+        let digest: [u8; 16] = core.md5_raw(body_view(req))
         if !core.constant_time_eq(raw.view_of(), digest) {
             return .Some(core.err_bad_digest())
         }
@@ -258,9 +258,9 @@ pub fn resp_no_content_or_ok() -> Resp {
 }
 
 /// Extracts the first LocationConstraint text from a CreateBucketConfiguration body, if any.
-pub fn parse_location_constraint(body: Vec<u8>) -> Option<str> {
+pub fn parse_location_constraint(body: [u8]) -> Option<str> {
     if body.len() == 0 { return .Some("".clone()) }
-    let text: str = try { std.bytes.to_str(body.view_of())? } catch { _ => return .None }
+    let text: str = try { std.bytes.to_str(body)? } catch { _ => return .None }
     if core.xml_parse(text.trim()) is .Some(root) {
         if root.name != "CreateBucketConfiguration" { return .None }
         if core.xml_child_text(root, "LocationConstraint") is .Some(v) { return .Some(v) }

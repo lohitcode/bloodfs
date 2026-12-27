@@ -4,54 +4,54 @@
 
 ## TL;DR
 
-- **Image size (compressed):** BloodFS 9.91 MB vs 7.56 MB (1.31×).
-- **Cold start to first successful request (median of 5 runs):** BloodFS 184.6 ms vs 152.9 ms (1.21×).
-- **Idle memory (docker stats working set):** BloodFS 1.90 MiB vs 5.63 MiB (0.34×).
-- **Peak memory under load (docker stats working set):** BloodFS 400.10 MiB vs 113.90 MiB (3.51×).
-- **PUT 1 KiB, c=8:** BloodFS 235.2 ops/s vs 480.9 ops/s (0.49×).
-- **GET 1 KiB, c=8:** BloodFS 1,921.3 ops/s vs 1,580.0 ops/s (1.22×).
-- **PUT 8 MiB, c=1:** BloodFS 89.87 MiB/s vs 68.07 MiB/s (1.32×).
-- **GET 8 MiB, c=1:** BloodFS 128.03 MiB/s vs 162.89 MiB/s (0.79×).
-- **Multipart upload (3 × 5 MiB), sequential:** BloodFS 60.85 MiB/s vs 69.15 MiB/s (0.88×).
-- **ListObjectsV2 (1000 keys/page), c=1:** BloodFS 265.1 ops/s vs 74.7 ops/s (3.55×).
+- **Image size (compressed):** BloodFS 10.00 MB vs 7.56 MB (1.32×).
+- **Cold start to first successful request (median of 5 runs):** BloodFS 146.4 ms vs 147.4 ms (0.99×).
+- **Idle memory (docker stats working set):** BloodFS 1.74 MiB vs 5.93 MiB (0.29×).
+- **Peak memory under load (docker stats working set):** BloodFS 371.50 MiB vs 115.20 MiB (3.22×).
+- **PUT 1 KiB, c=8:** BloodFS 752.6 ops/s vs 578.2 ops/s (1.30×).
+- **GET 1 KiB, c=8:** BloodFS 2,807.4 ops/s vs 1,886.2 ops/s (1.49×).
+- **PUT 8 MiB, c=1:** BloodFS 96.82 MiB/s vs 115.82 MiB/s (0.84×).
+- **GET 8 MiB, c=1:** BloodFS 159.01 MiB/s vs 132.45 MiB/s (1.20×).
+- **Multipart upload (3 × 5 MiB), sequential:** BloodFS 76.09 MiB/s vs 99.30 MiB/s (0.77×).
+- **ListObjectsV2 (1000 keys/page), c=1:** BloodFS 241.9 ops/s vs 93.2 ops/s (2.60×).
 - **Feature/correctness matrix:** BloodFS passes 19/20 checks, local-s3 passes 17/20 (see matrix below for where they differ).
 
 ## Setup
 
-- **Date:** 2026-12-27T18:13:29Z (UTC), suite `quick`, mode `docker-vs-docker`, harness `bench.py` 1.0.0.
+- **Date:** 2026-12-27T22:50:09Z (UTC), suite `quick`, mode `docker-vs-docker`, harness `bench.py` 1.0.0.
 - **Host:** Apple M1 Pro, 8 logical cores, 16.0 GiB RAM, macOS 27.3 (26C62).
 - **Runtime:** Docker Engine 29.10.2 (Docker Desktop, arm64, cgroup 2), Python 3.15.2.
 - **Containers:** both servers run sequentially on the same host with `--cpus 2 --memory 1g`, a fresh host bind mount at `/data`, and identical pre-created bucket `bench`.
-- **Images:** BloodFS `bloodfs:dev` (bloodfs@sha256:182e127b92ed21617ac1f9c62fa35236677e381a7f31504f65f9e854ce94d16e); local-s3 `ghcr.io/shyim/local-s3:latest` (ghcr.io/shyim/local-s3@sha256:18a219cdcccacb64688b169c237eb3df197404079bb695a5c8a1920b3439e45c).
+- **Images:** BloodFS `bloodfs:bench` (bloodfs@sha256:ddd1870ee4ee41f5fdb33f0c28ac739738615a64ef080384a7bdd286cb907ee2); local-s3 `ghcr.io/shyim/local-s3:latest` (ghcr.io/shyim/local-s3@sha256:18a219cdcccacb64688b169c237eb3df197404079bb695a5c8a1920b3439e45c).
 - **Client:** identical stdlib-Python SigV4 client over `http.client` keep-alive connections (raw payloads, hex SHA-256 payload hash) for all load and most correctness checks; AWS CLI v2 only for the CLI rows.
 
 ## Headline numbers
 
 | Metric | BloodFS | local-s3 | BloodFS ÷ local-s3 | Better |
 | --- | --- | --- | --- | --- |
-| Image size — compressed | 9.91 MB | 7.56 MB | 1.31× | local-s3 |
-| Image size — uncompressed | 50.28 MB | 25.65 MB | 1.96× | local-s3 |
-| Cold start to ready — median | 184.6 ms | 152.9 ms | 1.21× | local-s3 |
-| Idle memory — docker stats working set | 1.90 MiB | 5.63 MiB | 0.34× | BloodFS |
-| Idle CPU — docker stats | 0.02 % | 0.00 % | — | local-s3 |
-| Peak RSS under load — docker stats working set | 400.10 MiB | 113.90 MiB | 3.51× | local-s3 |
-| Peak CPU under load — docker stats (≈1 s window) | 75.8 % | 94.3 % | 0.80× | BloodFS |
-| PUT 1 KiB, c=1 | 163.3 ops/s | 256.7 ops/s | 0.64× | local-s3 |
-| PUT 1 KiB, c=8 | 235.2 ops/s | 480.9 ops/s | 0.49× | local-s3 |
-| PUT 1 KiB, c=32 | 174.1 ops/s | 411.9 ops/s | 0.42× | local-s3 |
-| GET 1 KiB, c=1 | 599.6 ops/s | 446.4 ops/s | 1.34× | BloodFS |
-| GET 1 KiB, c=8 | 1,921.3 ops/s | 1,580.0 ops/s | 1.22× | BloodFS |
-| GET 1 KiB, c=32 | 2,245.8 ops/s | 1,859.7 ops/s | 1.21× | BloodFS |
-| PUT 8 MiB, c=1 | 89.87 MiB/s | 68.07 MiB/s | 1.32× | BloodFS |
-| PUT 8 MiB, c=8 | 121.96 MiB/s | 160.98 MiB/s | 0.76× | local-s3 |
-| PUT 8 MiB, c=32 | 123.31 MiB/s | 132.62 MiB/s | 0.93× | local-s3 |
-| GET 8 MiB, c=1 | 128.03 MiB/s | 162.89 MiB/s | 0.79× | local-s3 |
-| GET 8 MiB, c=8 | 173.18 MiB/s | 139.29 MiB/s | 1.24× | BloodFS |
-| GET 8 MiB, c=32 | 168.19 MiB/s | 139.38 MiB/s | 1.21× | BloodFS |
-| ListObjectsV2 (1000 keys/page), c=1 | 265.1 ops/s | 74.7 ops/s | 3.55× | BloodFS |
-| ListObjectsV2 (1000 keys/page), c=8 | 376.5 ops/s | 187.4 ops/s | 2.01× | BloodFS |
-| Multipart upload (3 × 5 MiB), sequential | 60.85 MiB/s | 69.15 MiB/s | 0.88× | local-s3 |
-| DELETE 1 KiB objects, c=8 | 259.6 ops/s | 1,103.6 ops/s | 0.24× | local-s3 |
+| Image size — compressed | 10.00 MB | 7.56 MB | 1.32× | local-s3 |
+| Image size — uncompressed | 50.68 MB | 25.65 MB | 1.98× | local-s3 |
+| Cold start to ready — median | 146.4 ms | 147.4 ms | 0.99× | tie |
+| Idle memory — docker stats working set | 1.74 MiB | 5.93 MiB | 0.29× | BloodFS |
+| Idle CPU — docker stats | 0.08 % | 0.00 % | — | local-s3 |
+| Peak RSS under load — docker stats working set | 371.50 MiB | 115.20 MiB | 3.22× | local-s3 |
+| Peak CPU under load — docker stats (≈1 s window) | 68.3 % | 93.0 % | 0.73× | BloodFS |
+| PUT 1 KiB, c=1 | 508.7 ops/s | 365.5 ops/s | 1.39× | BloodFS |
+| PUT 1 KiB, c=8 | 752.6 ops/s | 578.2 ops/s | 1.30× | BloodFS |
+| PUT 1 KiB, c=32 | 790.3 ops/s | 566.1 ops/s | 1.40× | BloodFS |
+| GET 1 KiB, c=1 | 1,154.5 ops/s | 591.9 ops/s | 1.95× | BloodFS |
+| GET 1 KiB, c=8 | 2,807.4 ops/s | 1,886.2 ops/s | 1.49× | BloodFS |
+| GET 1 KiB, c=32 | 2,879.2 ops/s | 2,085.7 ops/s | 1.38× | BloodFS |
+| PUT 8 MiB, c=1 | 96.82 MiB/s | 115.82 MiB/s | 0.84× | local-s3 |
+| PUT 8 MiB, c=8 | 137.48 MiB/s | 187.36 MiB/s | 0.73× | local-s3 |
+| PUT 8 MiB, c=32 | 123.56 MiB/s | 149.97 MiB/s | 0.82× | local-s3 |
+| GET 8 MiB, c=1 | 159.01 MiB/s | 132.45 MiB/s | 1.20× | BloodFS |
+| GET 8 MiB, c=8 | 182.27 MiB/s | 147.50 MiB/s | 1.24× | BloodFS |
+| GET 8 MiB, c=32 | 159.68 MiB/s | 198.27 MiB/s | 0.81× | local-s3 |
+| ListObjectsV2 (1000 keys/page), c=1 | 241.9 ops/s | 93.2 ops/s | 2.60× | BloodFS |
+| ListObjectsV2 (1000 keys/page), c=8 | 341.4 ops/s | 201.8 ops/s | 1.69× | BloodFS |
+| Multipart upload (3 × 5 MiB), sequential | 76.09 MiB/s | 99.30 MiB/s | 0.77× | local-s3 |
+| DELETE 1 KiB objects, c=8 | 1,657.5 ops/s | 1,210.1 ops/s | 1.37× | BloodFS |
 | Feature checks passed | 19 | 17 | — | BloodFS |
 
 *Ratio = BloodFS ÷ local-s3 (throughput: higher is better for BloodFS; size/startup/RSS/CPU: lower is better for BloodFS). † = at least one server reported failed operations in that scenario; see `RESULTS.md`.*
@@ -60,22 +60,22 @@
 
 | Scenario | Size | Conc. | BloodFS ops/s | local-s3 ops/s | BloodFS MiB/s | local-s3 MiB/s | BloodFS p50 ms | local-s3 p50 ms | BloodFS p95 ms | local-s3 p95 ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| small_put_1k_c1 | 1 KiB | 1 | 163.3 | 256.7 | 0.16 | 0.25 | 5.36 | 3.25 | 11.21 | 7.81 |
-| small_put_1k_c8 | 1 KiB | 8 | 235.2 | 480.9 | 0.23 | 0.47 | 28.64 | 15.53 | 61.00 | 26.39 |
-| small_put_1k_c32 | 1 KiB | 32 | 174.1 | 411.9 | 0.17 | 0.40 | 167.87 | 68.34 | 272.52 | 131.94 |
-| small_get_1k_c1 | 1 KiB | 1 | 599.6 | 446.4 | 0.59 | 0.44 | 1.18 | 1.53 | 3.96 | 5.82 |
-| small_get_1k_c8 | 1 KiB | 8 | 1,921.3 | 1,580.0 | 1.88 | 1.54 | 3.58 | 4.54 | 7.73 | 9.59 |
-| small_get_1k_c32 | 1 KiB | 32 | 2,245.8 | 1,859.7 | 2.19 | 1.82 | 13.11 | 15.54 | 21.91 | 33.28 |
-| large_put_8m_c1 | 8 MiB | 1 | 11.2 | 8.5 | 89.87 | 68.07 | 87.96 | 97.08 | 96.17 | 232.20 |
-| large_put_8m_c8 | 8 MiB | 8 | 15.2 | 20.1 | 121.96 | 160.98 | 497.61 | 367.94 | 660.44 | 530.48 |
-| large_put_8m_c32 | 8 MiB | 32 | 15.4 | 16.6 | 123.31 | 132.62 | 1,752.34 | 1,486.54 | 2,635.46 | 2,596.64 |
-| large_get_8m_c1 | 8 MiB | 1 | 16.0 | 20.4 | 128.03 | 162.89 | 62.83 | 48.22 | 81.40 | 57.16 |
-| large_get_8m_c8 | 8 MiB | 8 | 21.6 | 17.4 | 173.18 | 139.29 | 357.80 | 455.96 | 447.57 | 571.49 |
-| large_get_8m_c32 | 8 MiB | 32 | 21.0 | 17.4 | 168.19 | 139.38 | 1,426.30 | 1,713.88 | 1,687.72 | 2,093.12 |
-| list_1000_c1 | 1000 keys/page | 1 | 265.1 | 74.7 | — | — | 3.58 | 12.79 | 4.84 | 19.01 |
-| list_1000_c8 | 1000 keys/page | 8 | 376.5 | 187.4 | — | — | 16.85 | 35.68 | 32.87 | 58.30 |
-| multipart_15m | 15 MiB | 1 | 4.1 | 4.6 | 60.85 | 69.15 | 239.56 | 196.55 | 266.08 | 271.77 |
-| delete_c8 | 1 KiB keys | 8 | 259.6 | 1,103.6 | — | — | 26.19 | 6.89 | 53.30 | 12.57 |
+| small_put_1k_c1 | 1 KiB | 1 | 508.7 | 365.5 | 0.50 | 0.36 | 1.82 | 2.42 | 2.92 | 4.26 |
+| small_put_1k_c8 | 1 KiB | 8 | 752.6 | 578.2 | 0.73 | 0.56 | 8.78 | 13.41 | 17.77 | 17.91 |
+| small_put_1k_c32 | 1 KiB | 32 | 790.3 | 566.1 | 0.77 | 0.55 | 38.28 | 54.92 | 52.38 | 66.47 |
+| small_get_1k_c1 | 1 KiB | 1 | 1,154.5 | 591.9 | 1.13 | 0.58 | 0.81 | 1.56 | 1.18 | 2.32 |
+| small_get_1k_c8 | 1 KiB | 8 | 2,807.4 | 1,886.2 | 2.74 | 1.84 | 2.13 | 3.97 | 4.47 | 6.82 |
+| small_get_1k_c32 | 1 KiB | 32 | 2,879.2 | 2,085.7 | 2.81 | 2.04 | 10.43 | 14.38 | 20.12 | 27.91 |
+| large_put_8m_c1 | 8 MiB | 1 | 12.1 | 14.5 | 96.82 | 115.82 | 79.94 | 68.32 | 117.88 | 73.83 |
+| large_put_8m_c8 | 8 MiB | 8 | 17.2 | 23.4 | 137.48 | 187.36 | 416.44 | 329.97 | 656.53 | 415.50 |
+| large_put_8m_c32 | 8 MiB | 32 | 15.4 | 18.8 | 123.56 | 149.97 | 1,882.74 | 1,352.26 | 2,645.79 | 2,937.89 |
+| large_get_8m_c1 | 8 MiB | 1 | 19.9 | 16.6 | 159.01 | 132.45 | 49.77 | 48.41 | 58.21 | 188.04 |
+| large_get_8m_c8 | 8 MiB | 8 | 22.8 | 18.4 | 182.27 | 147.50 | 340.89 | 395.20 | 395.75 | 579.43 |
+| large_get_8m_c32 | 8 MiB | 32 | 20.0 | 24.8 | 159.68 | 198.27 | 1,534.99 | 1,244.97 | 1,794.96 | 1,386.14 |
+| list_1000_c1 | 1000 keys/page | 1 | 241.9 | 93.2 | — | — | 3.92 | 10.38 | 5.40 | 13.57 |
+| list_1000_c8 | 1000 keys/page | 8 | 341.4 | 201.8 | — | — | 20.16 | 32.72 | 40.44 | 52.36 |
+| multipart_15m | 15 MiB | 1 | 5.1 | 6.6 | 76.09 | 99.30 | 186.36 | 150.79 | 216.43 | 152.29 |
+| delete_c8 | 1 KiB keys | 8 | 1,657.5 | 1,210.1 | — | — | 4.07 | 6.35 | 8.43 | 8.66 |
 
 ## Feature & correctness matrix
 
@@ -100,15 +100,15 @@
 | `delete_objects` — DeleteObjects (`POST ?delete`) | ✅ pass | ✅ pass | **BloodFS:** POST ?delete -> HTTP 200, deleted=['features/del/1.bin', 'features/del/2.bin', 'features/del/3.bin'], errors=0, HEAD after -> [404, 404, 404] **local-s3:** POST ?delete -> HTTP 200, deleted=['features/del/1.bin', 'features/del/2.bin', 'features/del/3.bin'], errors=0, HEAD after -> [404, 404, 404] |
 | `copy_object` — CopyObject (`x-amz-copy-source`) | ✅ pass | ✅ pass | **BloodFS:** CopyObject (x-amz-copy-source=/bench/features/presign.bin) -> HTTP 200, CopyObjectResult=yes; destination GET -> HTTP 200, body matches=True **local-s3:** CopyObject (x-amz-copy-source=/bench/features/presign.bin) -> HTTP 200, CopyObjectResult=yes; destination GET -> HTTP 200, body matches=True |
 | `health_endpoint` — Dedicated health endpoint (`/_healthz`) | ❌ fail | ✅ pass | **BloodFS:** GET /_healthz -> HTTP 403 '<?xml version="1.0" encoding="UTF-8"?> <Error><Code>AccessDe'; BloodFS deliberately has no health endpoint on the S3 port (no proprietary endpoints invariant): use a signed ListBuckets/HeadBucket, the web console on 9001, or `bloodfs doctor` **local-s3:** GET /_healthz -> HTTP 200 'ok' |
-| `web_ui` — Web UI reachable (local-s3 `/_ui` on API port; BloodFS console on separate port 9001) | ✅ pass | ✅ pass | **BloodFS:** GET http://127.0.0.1:19001/ (BloodFS dedicated console port; API port 19000 stays S3-only) -> HTTP 200, 25176 B, content-type=text/html; charset=utf-8 **local-s3:** GET /_ui -> HTTP 200, 5192 B, content-type=text/html; charset=utf-8 |
+| `web_ui` — Web UI reachable (local-s3 `/_ui` on API port; BloodFS console on separate port 9001) | ✅ pass | ✅ pass | **BloodFS:** GET http://127.0.0.1:19001/ (BloodFS dedicated console port; API port 19000 stays S3-only) -> HTTP 200, 32803 B, content-type=text/html; charset=utf-8 **local-s3:** GET /_ui -> HTTP 200, 5192 B, content-type=text/html; charset=utf-8 |
 
 ## What this means
 
 <!-- Auto-generated, ratio-based observations from this run only. Rewrite in your own words before posting. -->
 
-- **Image & startup.** compressed image size: BloodFS 9.91 MB vs local-s3 7.56 MB (1.31× BloodFS ÷ local-s3); uncompressed image size: BloodFS 50.28 MB vs local-s3 25.65 MB (1.96× BloodFS ÷ local-s3); median cold start to first successful ListBuckets: BloodFS 184.6 ms vs local-s3 152.9 ms (1.21× BloodFS ÷ local-s3).
-- **Memory & CPU.** idle memory (docker stats working set): BloodFS 1.90 MiB vs local-s3 5.63 MiB (0.34× BloodFS ÷ local-s3); peak memory under load (docker stats working set): BloodFS 400.10 MiB vs local-s3 113.90 MiB (3.51× BloodFS ÷ local-s3); peak CPU under load (docker stats, 100% = one core): BloodFS 75.8 % vs local-s3 94.3 % (0.80× BloodFS ÷ local-s3). `docker stats` working set includes reclaimable cache accounting; treat memory numbers as container-level indicators, not allocator-level process RSS.
-- **Load results.** **BloodFS is faster** (beyond a 1% tie band) on 8 of 16 throughput rows; largest margins: **ListObjectsV2 (1000 keys/page), c=1**: BloodFS 265.1 ops/s vs local-s3 74.7 ops/s (3.55× higher); **ListObjectsV2 (1000 keys/page), c=8**: BloodFS 376.5 ops/s vs local-s3 187.4 ops/s (2.01× higher); **GET 1 KiB, c=1**: BloodFS 599.6 ops/s vs local-s3 446.4 ops/s (1.34× higher); **PUT 8 MiB, c=1**: BloodFS 89.87 MiB/s vs local-s3 68.07 MiB/s (1.32× higher). **local-s3 is faster** on 8 of 16 throughput rows; largest margins: **DELETE 1 KiB objects, c=8**: local-s3 1,103.6 ops/s vs BloodFS 259.6 ops/s (4.25× higher); **PUT 1 KiB, c=32**: local-s3 411.9 ops/s vs BloodFS 174.1 ops/s (2.37× higher); **PUT 1 KiB, c=8**: local-s3 480.9 ops/s vs BloodFS 235.2 ops/s (2.04× higher); **PUT 1 KiB, c=1**: local-s3 256.7 ops/s vs BloodFS 163.3 ops/s (1.57× higher). Small-object rows are end-to-end client+server numbers and can be limited by the Python client; see limitations.
+- **Image & startup.** compressed image size: BloodFS 10.00 MB vs local-s3 7.56 MB (1.32× BloodFS ÷ local-s3); uncompressed image size: BloodFS 50.68 MB vs local-s3 25.65 MB (1.98× BloodFS ÷ local-s3); median cold start to first successful ListBuckets: BloodFS 146.4 ms vs local-s3 147.4 ms (0.99× BloodFS ÷ local-s3).
+- **Memory & CPU.** idle memory (docker stats working set): BloodFS 1.74 MiB vs local-s3 5.93 MiB (0.29× BloodFS ÷ local-s3); peak memory under load (docker stats working set): BloodFS 371.50 MiB vs local-s3 115.20 MiB (3.22× BloodFS ÷ local-s3); peak CPU under load (docker stats, 100% = one core): BloodFS 68.3 % vs local-s3 93.0 % (0.73× BloodFS ÷ local-s3). `docker stats` working set includes reclaimable cache accounting; treat memory numbers as container-level indicators, not allocator-level process RSS.
+- **Load results.** **BloodFS is faster** (beyond a 1% tie band) on 11 of 16 throughput rows; largest margins: **ListObjectsV2 (1000 keys/page), c=1**: BloodFS 241.9 ops/s vs local-s3 93.2 ops/s (2.60× higher); **GET 1 KiB, c=1**: BloodFS 1,154.5 ops/s vs local-s3 591.9 ops/s (1.95× higher); **ListObjectsV2 (1000 keys/page), c=8**: BloodFS 341.4 ops/s vs local-s3 201.8 ops/s (1.69× higher); **GET 1 KiB, c=8**: BloodFS 2,807.4 ops/s vs local-s3 1,886.2 ops/s (1.49× higher). **local-s3 is faster** on 5 of 16 throughput rows; largest margins: **PUT 8 MiB, c=8**: local-s3 187.36 MiB/s vs BloodFS 137.48 MiB/s (1.36× higher); **Multipart upload (3 × 5 MiB), sequential**: local-s3 99.30 MiB/s vs BloodFS 76.09 MiB/s (1.31× higher); **GET 8 MiB, c=32**: local-s3 198.27 MiB/s vs BloodFS 159.68 MiB/s (1.24× higher); **PUT 8 MiB, c=32**: local-s3 149.97 MiB/s vs BloodFS 123.56 MiB/s (1.21× higher). Small-object rows are end-to-end client+server numbers and can be limited by the Python client; see limitations.
 - **Features & compatibility.** BloodFS passes 19/20 checks; local-s3 passes 17/20 (+1 partial). Passes only BloodFS: `conditional_put_if_none_match`, `virtual_host_addressing`, `r2_profile_region_auto`. Passes only local-s3: `health_endpoint`. Partial — local-s3: `r2_profile_region_auto`.
 
 <!-- EDIT: add 2–3 sentences of interpretation, intended audience, and whether these numbers change your choice of emulator. -->
@@ -118,7 +118,7 @@
 - **BloodFS is the author's own project.** This benchmark was written by the BloodFS maintainer (GitHub [@lohitcode](https://github.com/lohitcode)) to compare it fairly against an existing MIT-licensed tool; treat it as a self-benchmark and check the raw JSON and scripts in the repository.
 - **local-s3 is an independent project** by shyim ([github.com/shyim/local-s3](https://github.com/shyim/local-s3), MIT). No affiliation; its maintainers have not reviewed this harness.
 - **local-s3 version tested:** `ghcr.io/shyim/local-s3:latest` (ghcr.io/shyim/local-s3@sha256:18a219cdcccacb64688b169c237eb3df197404079bb695a5c8a1920b3439e45c), upstream revision `42b279f5815a2609eb33a7a371b8ae59486eaac2`, image built 2026-12-09T08:36:26.226255749Z.
-- **BloodFS version tested:** `bloodfs:dev` (bloodfs@sha256:182e127b92ed21617ac1f9c62fa35236677e381a7f31504f65f9e854ce94d16e), version label `0.1.0`.
+- **BloodFS version tested:** `bloodfs:bench` (bloodfs@sha256:ddd1870ee4ee41f5fdb33f0c28ac739738615a64ef080384a7bdd286cb907ee2), version label `0.1.0`.
 - **No funding or payment** was exchanged with any third party for this comparison. All numbers were produced by the scripts in `benchmarks/` on the host described above.
 - **Edits:** `<!-- EDIT: disclose any manual edits to the auto-generated numbers or narrative, or state that numbers are unedited. -->`
 
@@ -141,5 +141,5 @@ git clone https://github.com/lohitcode/bloodfs && cd bloodfs
 python3 benchmarks/bench.py report benchmarks/results/<timestamp>.json
 ```
 
-Raw data: `benchmarks/results/20261227-181329.json` · Full report: `benchmarks/RESULTS.md` · Harness: `benchmarks/bench.py` 1.0.0 · Run window: 2026-12-27T18:13:29Z → 2026-12-27T18:15:34Z (124.9 s).
+Raw data: `benchmarks/results/20261227-225009.json` · Full report: `benchmarks/RESULTS.md` · Harness: `benchmarks/bench.py` 1.0.0 · Run window: 2026-12-27T22:50:09Z → 2026-12-27T22:51:57Z (107.8 s).
 

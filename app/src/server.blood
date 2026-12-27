@@ -10,6 +10,7 @@ pub struct Handled {
     pub reqId: str
     pub entry: LogEntry
     pub isHead: bool
+    pub profileLine: str = ""
 }
 
 pub fn init_buckets(mut st: ServerState, cfg: Config, now: i64) needs { std.sys.Fs } {
@@ -99,8 +100,15 @@ fn classify_s3_op(req: Req) -> (str, str) {
 pub fn handle_locked(cfg: Config, mut st: ServerState, method: str, target: str, header_block: str, body: [u8]) -> Handled needs { std.sys.Fs, std.sys.Clock } {
     let now: i64 = now_secs()
     st.requests += 1
+    st.store.prof_blob_ns = 0
+    st.store.prof_meta_ns = 0
+    st.prof_auth_ns = 0
+    st.prof_checksum_ns = 0
+    st.prof_route_ns = 0
+    let prof_parse_start: u64 = if cfg.profile_ops { std.perf.now_ns() } else { 0u64 }
     let req_id: str = make_request_id(st.requests, st.startedAt)
     let req: Req = parse_request_with_endpoint(method.clone(), target.clone(), header_block.clone(), body, cfg.public_endpoint.clone())
+    let prof_parse_ns: u64 = if cfg.profile_ops { std.perf.now_ns() - prof_parse_start } else { 0u64 }
     let is_head: bool = req.method == "HEAD"
     let timer: std.time.Timer = std.time.Timer.start()
     let (resp, diag) = dispatch_with_diag(cfg.clone(), mut st, req, req_id.clone(), now)
@@ -126,10 +134,15 @@ pub fn handle_locked(cfg: Config, mut st: ServerState, method: str, target: str,
     let (op, category) = classify_s3_op(req)
     push_ui_log_meta(mut st, UiLogMeta { seq, bucket: req.bucket.clone(), op, category, has_diag })
     st.logNextSeq += 1
-    st.bytesIn += req.body.len()
+    st.bytesIn += body_view(req).len()
     st.bytesOut += bytes_sent
-    push_log(mut st, entry.clone())
-    Handled { resp, reqId: req_id, entry, isHead: is_head }
+    push_log(mut st, entry)
+    let prof_line: str = if cfg.profile_ops {
+        "[profile] ${req.method} ${req.raw_path} status=${resp.status} parse_ns=$prof_parse_ns auth_ns=${st.prof_auth_ns} checksum_ns=${st.prof_checksum_ns} route_ns=${st.prof_route_ns} blob_ns=${st.store.prof_blob_ns} meta_ns=${st.store.prof_meta_ns} total_ns=${dur_ms * 1_000_000u64}\n".clone()
+    } else {
+        "".clone()
+    }
+    Handled { resp, reqId: req_id, entry, isHead: is_head, profileLine: prof_line }
 }
 
 /// Capability-carrying handler layer provided at the program root (see platform/src/server.blood).
@@ -146,6 +159,9 @@ layer S3Handler(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerSt
             text_log_line(handled.entry.clone())
         }
         stdout_line(line)
+        if !handled.profileLine.is_empty() {
+            stdout_line(handled.profileLine.clone())
+        }
         write_response(mut tx, handled.resp, date, close, handled.isHead, handled.reqId)
     }
 }

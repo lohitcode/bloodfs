@@ -64,6 +64,20 @@ fn bodyless(status: u16) -> bool {
 /// Writes the complete HTTP/1.1 response into `tx` (the pkg/http handler buffer). HEAD responses
 /// keep `Content-Length` but omit the body. 204/304/1xx carry no body and no Content-Length.
 pub fn write_response(mut tx: std.bytes.Bytes, r: Resp, date: [u8], close: bool, is_head: bool, request_id: str) {
+    // Reserve the full response size up front on an empty tx buffer. The pkg/http reactor hands
+    // back a buffer with no capacity for a fresh connection; growing it via repeated pushes would
+    // double to 16 MiB for an 8 MiB body (pinning ~2x per concurrent response). Allocating the
+    // exact upper bound once keeps per-connection large-response memory at ~1x.
+    let empty_resp: bool = bodyless(r.status)
+    let body_size: u64 = if is_head || empty_resp { 0u64 } else { r.body.len() }
+    let needed: u64 = 256u64 + date.len + body_size
+    for i in 0..r.headers.len() {
+        let h: core.Header = r.headers[i]
+        needed += h.name.len + h.value.len + 8u64
+    }
+    if tx.len() == 0 && needed > tx.cap() {
+        tx = std.bytes.Bytes.with_capacity(needed)
+    }
     tx.push_str("HTTP/1.1 ${r.status} ${status_reason(r.status)}\r\n")
     tx.push_str("Server: bloodfs\r\n")
     tx.push_str("x-amz-request-id: $request_id\r\n")

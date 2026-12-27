@@ -43,7 +43,10 @@ Path-style (`http://127.0.0.1:9000/<bucket>/<key>`) and `<bucket>.localhost` vir
 | Region | `us-east-1` (`s3`) / `auto` (`r2`) | `--region`, `BLOODFS_REGION` |
 | Access / secret key | `bloodfs` / `bloodfs-dev-secret` | `--access-key`, `--secret-key`, `BLOODFS_ACCESS_KEY`, `BLOODFS_SECRET_KEY` |
 | Data directory | `~/.local/share/bloodfs` (container: `/data`) | `--data-dir DIR\|memory`, `BLOODFS_DATA_DIR` |
+| Durability | `ordered` | `--durability strict\|ordered\|relaxed`, `BLOODFS_DURABILITY` |
 | Startup buckets | none | `--buckets a,b`, `BLOODFS_BUCKETS` |
+
+Metadata mutations append to a CRC32C-framed `index.wal` (O(1) per mutation) and replay on startup; the WAL compacts into `index.json` when it reaches 500 entries / 2 MiB and on clean shutdown, so the data directory stays compatible with other readers of `index.json` at `formatVersion` 1. `--durability strict` uses the strongest flush (`fsync` / macOS `F_FULLFSYNC`), `ordered` (default) uses `fdatasync` / `F_BARRIERFSYNC`, and `relaxed` uses atomic rename only (no fsync; for throwaway CI/test runs). `BLOODFS_PROFILE_OPS=1` prints per-request stage timings for diagnostics.
 
 Run `./bloodfs help` for the full flag list (`--max-body-bytes`, `--log-format`, `--clock-skew-seconds`, etc.) and subcommands (`serve`, `version`, `doctor`, `contract`, `migrate`).
 

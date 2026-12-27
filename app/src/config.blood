@@ -38,6 +38,26 @@ pub struct Config {
     pub ui_port: u16
     pub error: str
     pub public_endpoint: str = ""
+    /// Metadata/payload flush strength (`--durability`, env `BLOODFS_DURABILITY`).
+    pub durability: store.Durability = .Ordered
+    /// Emit per-request stage timings (`BLOODFS_PROFILE_OPS=1`). Diagnostic only.
+    pub profile_ops: bool = false
+}
+
+pub fn parse_durability(raw: str) -> Option<store.Durability> {
+    let l: str = core.ascii_lower(raw.trim())
+    if l == "strict" { return .Some(.Strict) }
+    if l == "ordered" { return .Some(.Ordered) }
+    if l == "relaxed" { return .Some(.Relaxed) }
+    .None
+}
+
+pub fn durability_name(d: store.Durability) -> str {
+    match d {
+        .Strict => "strict".clone()
+        .Ordered => "ordered".clone()
+        .Relaxed => "relaxed".clone()
+    }
 }
 
 fn env_str(name: str, fallback: str) -> str needs { std.sys.Env } {
@@ -192,6 +212,8 @@ pub fn default_config() -> Config needs { std.sys.Env } {
         ui_port: 9001,
         error: "",
         public_endpoint: "",
+        durability: .Ordered,
+        profile_ops: false,
     }
     let prof_raw: str = env_str("BLOODFS_PROFILE", "")
     if !prof_raw.trim().is_empty() {
@@ -280,6 +302,22 @@ pub fn default_config() -> Config needs { std.sys.Env } {
             set_first_error(mut cfg, "invalid BLOODFS_PUBLIC_ENDPOINT: $pub_raw (expected http(s)://host[:port] with no path or query)")
         }
     }
+    let dur_raw: str = env_str("BLOODFS_DURABILITY", "")
+    if !dur_raw.trim().is_empty() {
+        if parse_durability(dur_raw.clone()) is .Some(d) {
+            cfg.durability = d
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_DURABILITY: $dur_raw (expected strict, ordered, or relaxed)")
+        }
+    }
+    let prof_raw: str = env_str("BLOODFS_PROFILE_OPS", "")
+    if !prof_raw.trim().is_empty() {
+        if parse_ui_flag(prof_raw.clone()) is .Some(on) {
+            cfg.profile_ops = on
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_PROFILE_OPS: $prof_raw (expected on/off/true/false/1/0/yes/no)")
+        }
+    }
     cfg
 }
 
@@ -327,7 +365,7 @@ pub fn resolve_config(args: Vec<str>) -> Config needs { std.sys.Env } {
             } else if arg == "--version" {
                 cfg.command = "version"
                 command_set = true
-            } else if arg == "--profile" || arg == "--port" || arg == "--ui-port" || arg == "--host" || arg == "--public-endpoint" || arg == "--data-dir" || arg == "--access-key" || arg == "--secret-key" || arg == "--region" || arg == "--buckets" || arg == "--log-format" || arg == "--max-body-bytes" || arg == "--max-head-bytes" || arg == "--max-headers" || arg == "--clock-skew-seconds" {
+            } else if arg == "--profile" || arg == "--port" || arg == "--ui-port" || arg == "--host" || arg == "--public-endpoint" || arg == "--data-dir" || arg == "--durability" || arg == "--access-key" || arg == "--secret-key" || arg == "--region" || arg == "--buckets" || arg == "--log-format" || arg == "--max-body-bytes" || arg == "--max-head-bytes" || arg == "--max-headers" || arg == "--clock-skew-seconds" {
                 if mut_i + 1 >= n {
                     cfg.error = "missing value for $arg"
                     break
@@ -415,6 +453,12 @@ fn apply_flag(mut cfg: Config, name: str, value: str) {
     } else if name == "--data-dir" {
         cfg.data_dir = value.clone()
         cfg.memory = value == "memory"
+    } else if name == "--durability" {
+        if parse_durability(value.clone()) is .Some(d) {
+            cfg.durability = d
+        } else {
+            cfg.error = "invalid durability: $value (expected strict, ordered, or relaxed)"
+        }
     } else if name == "--access-key" {
         cfg.access_key = value.clone()
     } else if name == "--secret-key" {
@@ -458,4 +502,4 @@ fn apply_flag(mut cfg: Config, name: str, value: str) {
     }
 }
 
-pub const HELP_TEXT: str = "BloodFS — an S3/R2-compatible object-storage emulator for the Blood language\n\nUsage:\n  bloodfs [serve] [flags]     start the S3/R2 API server (default command)\n  bloodfs version [--json]    print version, Blood toolchain and data-format info\n  bloodfs doctor [--json]     run local diagnostics\n  bloodfs contract [--json]   print the machine-readable capability contract\n  bloodfs migrate [--check]   check (or refuse) data-directory migrations\n  bloodfs help                show this help\n\nFlags:\n  --profile s3|r2             compatibility profile (default: s3; env BLOODFS_PROFILE)\n  --host ADDR                 bind address: 127.0.0.1 (default), localhost, or 0.0.0.0\n  --port N                    API port 1..=65535 (default: 9000; env BLOODFS_PORT)\n  --ui-port N                 Web UI port 1..=65535 (default: 9001; env BLOODFS_UI_PORT)\n  --public-endpoint URL       public http(s)://host[:port] for virtual-host/Location (env BLOODFS_PUBLIC_ENDPOINT)\n  --data-dir DIR|memory       data directory or ephemeral memory mode (env BLOODFS_DATA_DIR)\n  --access-key KEY            access key (default: bloodfs; env BLOODFS_ACCESS_KEY)\n  --secret-key SECRET         secret key (default: bloodfs-dev-secret; env BLOODFS_SECRET_KEY)\n  --region REGION             signing region (default: us-east-1 for s3, auto for r2)\n  --buckets a,b,c             create buckets at startup (env BLOODFS_BUCKETS)\n  --log-format text|json      request log format (default: text; env BLOODFS_LOG_FORMAT)\n  --max-body-bytes N          largest accepted request body, > 0 (default: 67108864)\n  --max-head-bytes N          largest accepted request head, > 0 (default: 16384)\n  --max-headers N             maximum request headers, > 0 (default: 64)\n  --clock-skew-seconds N      allowed SigV4 clock skew in seconds (default: 900)\n  --no-migrate                disable automatic migration checks at startup\n  --no-ui                     disable the optional web UI on --ui-port (env BLOODFS_UI=off)\n  --json                      machine-readable output for version/doctor/contract/migrate\n  -h, --help                  show this help\n  --version                   print the version\n\nBloodFS is for local development and CI only. Not for production data, not for\nuntrusted networks. Docs: README.md, SECURITY.md.\n"
+pub const HELP_TEXT: str = "BloodFS — an S3/R2-compatible object-storage emulator for the Blood language\n\nUsage:\n  bloodfs [serve] [flags]     start the S3/R2 API server (default command)\n  bloodfs version [--json]    print version, Blood toolchain and data-format info\n  bloodfs doctor [--json]     run local diagnostics\n  bloodfs contract [--json]   print the machine-readable capability contract\n  bloodfs migrate [--check]   check (or refuse) data-directory migrations\n  bloodfs help                show this help\n\nFlags:\n  --profile s3|r2             compatibility profile (default: s3; env BLOODFS_PROFILE)\n  --host ADDR                 bind address: 127.0.0.1 (default), localhost, or 0.0.0.0\n  --port N                    API port 1..=65535 (default: 9000; env BLOODFS_PORT)\n  --ui-port N                 Web UI port 1..=65535 (default: 9001; env BLOODFS_UI_PORT)\n  --public-endpoint URL       public http(s)://host[:port] for virtual-host/Location (env BLOODFS_PUBLIC_ENDPOINT)\n  --data-dir DIR|memory       data directory or ephemeral memory mode (env BLOODFS_DATA_DIR)\n  --durability MODE           strict | ordered (default) | relaxed (env BLOODFS_DURABILITY)\n  --access-key KEY            access key (default: bloodfs; env BLOODFS_ACCESS_KEY)\n  --secret-key SECRET         secret key (default: bloodfs-dev-secret; env BLOODFS_SECRET_KEY)\n  --region REGION             signing region (default: us-east-1 for s3, auto for r2)\n  --buckets a,b,c             create buckets at startup (env BLOODFS_BUCKETS)\n  --log-format text|json      request log format (default: text; env BLOODFS_LOG_FORMAT)\n  --max-body-bytes N          largest accepted request body, > 0 (default: 67108864)\n  --max-head-bytes N          largest accepted request head, > 0 (default: 16384)\n  --max-headers N             maximum request headers, > 0 (default: 64)\n  --clock-skew-seconds N      allowed SigV4 clock skew in seconds (default: 900)\n  --no-migrate                disable automatic migration checks at startup\n  --no-ui                     disable the optional web UI on --ui-port (env BLOODFS_UI=off)\n  --json                      machine-readable output for version/doctor/contract/migrate\n  -h, --help                  show this help\n  --version                   print the version\n\nBloodFS is for local development and CI only. Not for production data, not for\nuntrusted networks. Docs: README.md, SECURITY.md.\n"

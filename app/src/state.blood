@@ -67,6 +67,10 @@ pub struct ServerState {
     pub csrf_token: str
     pub bytesIn: u64
     pub bytesOut: u64
+    /// Per-request stage timings for `BLOODFS_PROFILE_OPS=1` (nanoseconds).
+    pub prof_auth_ns: u64 = 0
+    pub prof_checksum_ns: u64 = 0
+    pub prof_route_ns: u64 = 0
 }
 
 pub fn new_state(st: store.Store, now: i64) -> ServerState {
@@ -84,6 +88,9 @@ pub fn new_state(st: store.Store, now: i64) -> ServerState {
         csrf_token: "".clone(),
         bytesIn: 0,
         bytesOut: 0,
+        prof_auth_ns: 0,
+        prof_checksum_ns: 0,
+        prof_route_ns: 0,
     }
 }
 

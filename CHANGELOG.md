@@ -10,7 +10,22 @@ Docker usage, data format) stays compatible across releases; see
 
 ## [Unreleased]
 
-_Nothing yet._
+### Changed
+
+- **Performance & local resource usage:** metadata mutations now append O(1) framed
+  records to a CRC32C-checked `index.wal` (replayed on startup with torn-tail
+  recovery, compacted into `index.json` at 500 entries / 2 MiB and on clean
+  shutdown) instead of rewriting the full index on every PUT/DELETE.
+- Added `--durability strict|ordered|relaxed` / `BLOODFS_DURABILITY` (default
+  `ordered`: `fdatasync` / `F_BARRIERFSYNC`; `strict`: `fsync` / `F_FULLFSYNC`;
+  `relaxed`: atomic rename only for throwaway CI runs). `bloodfs doctor` and the
+  startup log report the active mode.
+- Removed redundant payload copies on PUT/GET/CopyObject/UploadPart, made Range and
+  `partNumber` GETs read only the requested range, assembled completed multipart
+  objects part-by-part into one staging file, pre-sized large HTTP response buffers,
+  and switched CRC64NVME to a 256-entry lookup table.
+- Added `BLOODFS_PROFILE_OPS=1` for per-request parse/auth/checksum/route/blob/meta
+  timing lines.
 
 ## [0.1.0] - 2026-12-27
 

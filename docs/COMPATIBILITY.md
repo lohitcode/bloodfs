@@ -78,6 +78,7 @@ above. No bucket or object versioning exists; overwrites replace the stored obje
 | Buffered request body | 67,108,864 bytes (64 MiB) default | `--max-body-bytes` / `BLOODFS_MAX_BODY_BYTES`; applies per request (single PUT or each UploadPart) |
 | Request head / headers | 16,384 bytes / 64 headers | `--max-head-bytes`, `--max-headers` |
 | Idle timeout / drain | 60 s / 5 s | Platform server defaults |
+| Durability mode | `ordered` (`fdatasync` / `F_BARRIERFSYNC`) | `--durability strict\|ordered\|relaxed`, `BLOODFS_DURABILITY` (`strict` = `fsync`/`F_FULLFSYNC`; `relaxed` = atomic rename only) |
 | S3/R2 service quotas (5 GiB single PUT, 5 GiB part, 10,000 parts, 5 MiB minimum part, 5 TiB object) | *unverified* | Documented S3/R2 service limits; 0.1.0 has not been load-tested at these sizes, and the 64 MiB body cap applies first unless raised |
 
 ## Known differences from AWS S3 and Cloudflare R2
@@ -97,7 +98,13 @@ above. No bucket or object versioning exists; overwrites replace the stored obje
    bytes with `UploadPart`; server-side part copy is not available.
 6. **Bodies are buffered with a 64 MiB default cap.** Single-request payloads larger
    than `--max-body-bytes` are rejected; use multipart uploads (each part within the
-   cap) or raise the flag. Streaming to unbounded sizes is not supported.
+   cap) or raise the flag. Streaming to unbounded sizes is not supported. Completed
+   multipart objects are assembled part-by-part into a staging file rather than held
+   twice in memory.
+   **Metadata durability** is a local-dev trade-off selected by `--durability`:
+   `ordered` (default) flushes via `fdatasync`/`F_BARRIERFSYNC` and appends to an
+   `index.wal` replayed on startup (torn tails are discarded at the last valid CRC32C
+   frame); `strict` adds the strongest flush; `relaxed` skips fsync entirely.
 7. **Conditional writes are atomic only within one server process.** The server
    handles requests against an in-memory index in a single process and enforces one
    server per data directory; there is no multi-writer or multi-process concurrency

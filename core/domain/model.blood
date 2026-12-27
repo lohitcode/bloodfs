@@ -98,6 +98,21 @@ pub struct DataState {
     pub uploads: Vec<UploadMeta>
 }
 
+/// One metadata mutation appended to `<root>/index.wal` (framed length + CRC32C + JSON).
+/// Replay applies records in order over the last `index.json` snapshot; the sequence is
+/// idempotent so an interrupted compaction (snapshot written, WAL not yet truncated) replays
+/// cleanly to the same final state.
+@derive(std.Json, std.Eq, std.Show)
+pub enum WalEntry {
+    PutBucket { meta: BucketMeta }
+    DeleteBucket { name: str }
+    PutObject { meta: ObjectMeta }
+    DeleteObject { bucket: str, key: str }
+    /// Inserts or replaces an in-progress multipart upload (covers CreateUpload and PutPart).
+    PutUpload { meta: UploadMeta }
+    DropUpload { bucket: str, uid: str }
+}
+
 /// Contents of `format.json`, the stable commit point of a data directory.
 @derive(std.Json, std.Eq, std.Show)
 pub struct FormatFile {

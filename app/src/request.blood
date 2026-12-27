@@ -12,7 +12,12 @@ pub struct Req {
     pub raw_query: str
     pub path: str
     pub headers: Vec<core.Header>
+    /// Decoded body for `aws-chunked` requests (empty for ordinary requests, which borrow
+    /// `raw_body` instead of copying).
     pub body: Vec<u8>
+    /// The request body exactly as received from the HTTP layer; for non-chunked requests this
+    /// is the payload and `body_view()` returns it without an extra copy.
+    pub raw_body: [u8]
     pub trailers: Vec<core.Header>
     /// Content-Encoding with the `aws-chunked` token removed (stored as object metadata).
     pub content_encoding: str
@@ -23,10 +28,10 @@ pub struct Req {
     pub virtual_host: bool
 }
 
-pub fn copy_slice(src: [u8]) -> Vec<u8> {
-    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len)
-    b.push_bytes(src)
-    std.bytes.Bytes.into_vec(move b)
+/// The effective request payload: the borrowed raw body for ordinary requests or the decoded
+/// aws-chunked payload when chunked.
+pub fn body_view(req: Req) -> [u8] {
+    if req.was_chunked { req.body.view_of() } else { req.raw_body }
 }
 
 pub fn parse_header_lines(block: str) -> Vec<core.Header> {
@@ -120,13 +125,12 @@ pub fn parse_request_with_endpoint(method: str, target: str, header_block: str, 
         body = res.body
         trailers = res.trailers
         decode_ok = res.ok
-    } else {
-        body = copy_slice(raw_body)
     }
     if decode_ok {
         if core.header_get(headers, "x-amz-decoded-content-length") is .Some(v) {
+            let decoded_len: u64 = if was_chunked { body.len() } else { raw_body.len() }
             if parse_strict_u64(v.trim()) is .Some(want) {
-                if want != body.len() { decode_ok = false }
+                if want != decoded_len { decode_ok = false }
             } else {
                 decode_ok = false
             }
@@ -140,6 +144,7 @@ pub fn parse_request_with_endpoint(method: str, target: str, header_block: str, 
         path: decoded,
         headers,
         body,
+        raw_body,
         trailers,
         content_encoding,
         was_chunked,

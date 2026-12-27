@@ -75,6 +75,7 @@ locked, `5` migration blocked. JSON details: `references/cli-json.md`.
 | `--host` | `BLOODFS_HOST` | `127.0.0.1` (image: `0.0.0.0`) |
 | `--port` | `BLOODFS_PORT` | `9000` |
 | `--data-dir DIR\|memory` | `BLOODFS_DATA_DIR` | `~/.local/share/bloodfs` (image: `/data`) |
+| `--durability strict\|ordered\|relaxed` | `BLOODFS_DURABILITY` | `ordered` (`strict` = fsync, `relaxed` = no fsync for throwaway CI) |
 | `--access-key` | `BLOODFS_ACCESS_KEY` | `bloodfs` |
 | `--secret-key` | `BLOODFS_SECRET_KEY` | `bloodfs-dev-secret` |
 | `--region` | `BLOODFS_REGION` | profile default |
@@ -93,7 +94,7 @@ locked, `5` migration blocked. JSON details: `references/cli-json.md`.
 ## Safety rules
 
 - **Never edit, move, or delete files inside the data directory** (`format.json`,
-  `index.json`, `objects/`, `uploads/`). Use S3 calls or `bloodfs migrate`.
+  `index.json`, `index.wal`, `objects/`, `uploads/`). Use S3 calls or `bloodfs migrate`.
 - **Never run `bloodfs migrate` while a server is running** on that data dir — it
   exits `4`; stop the server first. Do not start two servers on one data dir.
 - **Never downgrade** when `version --json` reports data-dir state `too-new` or

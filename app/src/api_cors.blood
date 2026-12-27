@@ -19,8 +19,8 @@ fn text_children(node: core.XmlNode, name: str) -> Vec<str> {
     out
 }
 
-pub fn parse_cors_rules(body: Vec<u8>) -> Option<Vec<core.CorsRule>> {
-    let text: str = try { std.bytes.to_str(body.view_of())? } catch { _ => return .None }
+pub fn parse_cors_rules(body: [u8]) -> Option<Vec<core.CorsRule>> {
+    let text: str = try { std.bytes.to_str(body)? } catch { _ => return .None }
     let .Some(root) = core.xml_parse(text.trim()) else { return .None }
     if root.name != "CORSConfiguration" { return .None }
     let rule_nodes: Vec<core.XmlNode> = core.xml_children(root.clone(), "CORSRule")
@@ -55,8 +55,8 @@ pub fn op_put_bucket_cors(mut st: ServerState, req: Req) -> Resp needs { std.sys
     if verify_content_md5(req) is .Some(e) { return err_resp(e, req) }
     let cs: ChecksumInfo = extract_checksum(req)
     if cs.error is .Some(e) { return err_resp(e, req) }
-    if verify_checksums(cs.clone(), req.body.view_of()) is .Some(e) { return err_resp(e, req) }
-    let .Some(rules) = parse_cors_rules(req.body.clone()) else {
+    if verify_checksums(cs.clone(), body_view(req)) is .Some(e) { return err_resp(e, req) }
+    let .Some(rules) = parse_cors_rules(body_view(req)) else {
         return err_resp(core.err_malformed_xml(), req)
     }
     if !store.set_bucket_cors(mut st.store, req.bucket.clone(), rules) {

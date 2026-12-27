@@ -57,7 +57,7 @@ errors, `migrate` for `too-new`); always check the exit code too.
 
 - `ok` is `true` when no check has `status: "fail"`; warnings alone keep `ok` true.
 - `checks[]`: `name` (stable identifier: `data-dir`, `data-format`, `profile`,
-  `credentials`, `network`, `port`, `buckets`, `toolchain`, `writable`, ...),
+  `durability`, `credentials`, `network`, `port`, `buckets`, `toolchain`, `writable`, ...),
   `status` (`ok | warn | fail`), `message`. Show `message` to the user; unknown
   check names must be ignored.
 - Exit code is `0` when `ok` is true, `1` when `ok` is false (for example a
@@ -81,7 +81,7 @@ Top-level keys in 0.1.0: `schema`, `product`, `version`, `compatibilityLine`,
   "profiles": ["s3", "r2"],
   "operations": ["ListBuckets", "CreateBucket", "HeadBucket", "DeleteBucket", "GetBucketLocation", "PutBucketCors", "GetBucketCors", "DeleteBucketCors", "ListObjectsV2", "ListObjects", "PutObject", "GetObject", "HeadObject", "DeleteObject", "DeleteObjects", "CopyObject", "CreateMultipartUpload", "UploadPart", "ListParts", "CompleteMultipartUpload", "AbortMultipartUpload", "ListMultipartUploads"],
   "cliCommands": ["serve", "version", "doctor", "contract", "migrate", "help"],
-  "envVars": ["BLOODFS_PROFILE", "BLOODFS_ACCESS_KEY", "BLOODFS_SECRET_KEY", "BLOODFS_REGION", "BLOODFS_DATA_DIR", "BLOODFS_PORT", "BLOODFS_HOST", "BLOODFS_BUCKETS", "BLOODFS_LOG_FORMAT", "BLOODFS_MAX_BODY_BYTES", "BLOODFS_MAX_HEAD_BYTES", "BLOODFS_MAX_HEADERS", "BLOODFS_CLOCK_SKEW_SECONDS", "BLOODFS_AUTO_MIGRATE"],
+  "envVars": ["BLOODFS_PROFILE", "BLOODFS_ACCESS_KEY", "BLOODFS_SECRET_KEY", "BLOODFS_REGION", "BLOODFS_DATA_DIR", "BLOODFS_PORT", "BLOODFS_HOST", "BLOODFS_BUCKETS", "BLOODFS_LOG_FORMAT", "BLOODFS_MAX_BODY_BYTES", "BLOODFS_MAX_HEAD_BYTES", "BLOODFS_MAX_HEADERS", "BLOODFS_CLOCK_SKEW_SECONDS", "BLOODFS_AUTO_MIGRATE", "BLOODFS_UI", "BLOODFS_UI_PORT", "BLOODFS_PUBLIC_ENDPOINT", "BLOODFS_DURABILITY"],
   "exitCodes": ["0", "1", "2", "3", "4", "5"],
   "dataFormatMax": 1,
   "mcpTools": [],

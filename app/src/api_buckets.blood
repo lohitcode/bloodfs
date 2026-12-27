@@ -27,8 +27,8 @@ pub fn op_create_bucket(mut st: ServerState, cfg: Config, req: Req, now: i64) ->
         return resp_error(core.err_bucket_already_owned(), req.raw_path, "")
     }
     // Optional CreateBucketConfiguration body.
-    if req.body.len() > 0 {
-        if parse_location_constraint(req.body) is .Some(lc) {
+    if body_view(req).len() > 0 {
+        if parse_location_constraint(body_view(req)) is .Some(lc) {
             if !lc.is_empty() {
                 let ok: bool = if cfg.profile is core.Profile.R2 {
                     lc == "auto" || lc == "us-east-1"
