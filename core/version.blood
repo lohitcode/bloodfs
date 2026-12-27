@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace core
+
+/// Product version of this build. Release tooling verifies it matches the git tag.
+pub const BUILD_VERSION: str = "0.1.0"
+/// Blood toolchain version this build is compiled and tested with (must match workspace.blood).
+pub const BLOOD_VERSION: str = "0.0.24"
+/// Data-directory format version written by this build (forward-only, starts at 1).
+pub const DATA_FORMAT_VERSION: u64 = 1
+
+/// Compatibility line: `major.minor` of the product version (e.g. "0.1").
+pub fn compatibility_line() -> str {
+    let v: str = BUILD_VERSION
+    let first: u64 = try { v.find(".")? } catch { _ => return v.clone() }
+    let rest: str = v[first + 1..v.len].clone()
+    let second: u64 = try { rest.find(".")? } catch { _ => return v.clone() }
+    v[0..first + 1 + second].clone()
+}

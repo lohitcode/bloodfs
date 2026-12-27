@@ -1,0 +1,19 @@
+# Blood / build outputs
+target/
+*.o
+*.a
+/bloodfs
+/bloodfs-mcp
+/app/bloodfs-bin
+/dist/
+.DS_Store
+# Local runtime data
+/bloodfs-data/
+/tmp/
+# Editor
+.idea/
+.vscode/
+# Python / test artifacts
+__pycache__/
+*.pyc
+tests/contract/out/

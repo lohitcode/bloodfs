@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Non-server CLI commands: version, doctor, contract, migrate.
+///
+/// Every `--json` output is one line produced by `std.json.encode` under a versioned
+/// `bloodfs.<name>/v1` schema. The JSON documents are additive-only contracts: existing fields
+/// keep their names, types and meaning; new information is added as new fields or new list
+/// entries, and a breaking change requires a new schema name (`/v2`). Human output is concise,
+/// informational, and never meant to be parsed by scripts.
+namespace bloodfs
+
+/// JSON schema identifiers (stable, additive-only; see `bloodfs contract`).
+pub const VERSION_SCHEMA: str = "bloodfs.version/v1"
+pub const DOCTOR_SCHEMA: str = "bloodfs.doctor/v1"
+pub const CONTRACT_SCHEMA: str = "bloodfs.contract/v1"
+pub const MIGRATE_SCHEMA: str = "bloodfs.migrate/v1"
+pub const LOG_SCHEMA: str = "bloodfs.log/v1"
+
+/// Process exit codes (part of the CLI contract).
+pub const EXIT_OK: u8 = 0
+pub const EXIT_FAILED: u8 = 1
+pub const EXIT_USAGE: u8 = 2
+pub const EXIT_TOO_NEW: u8 = 3
+pub const EXIT_LOCKED: u8 = 4
+pub const EXIT_MIGRATION_BLOCKED: u8 = 5
+
+/// Schema `bloodfs.version/v1`. Additive-only: existing fields never change name, type or meaning.
+@derive(std.Json)
+pub struct VersionInfo {
+    pub schema: str
+    pub product: str
+    pub version: str
+    pub compatibilityLine: str
+    pub blood: str
+    pub dataFormatMin: u64
+    pub dataFormatMax: u64
+    pub dataDirState: str
+}
+
+/// One doctor check: `status` is `"ok"`, `"warn"` or `"fail"`.
+@derive(std.Json)
+pub struct DoctorCheck {
+    pub name: str
+    pub status: str
+    pub message: str
+}
+
+/// Schema `bloodfs.doctor/v1`. Additive-only: checks may be added, field names stay stable.
+@derive(std.Json)
+pub struct DoctorReport {
+    pub schema: str
+    pub version: str
+    pub ok: bool
+    pub dataDirState: str
+    pub checks: Vec<DoctorCheck>
+}
+
+/// Hard limits enforced by the 0.1 wire layer (embedded in `bloodfs.contract/v1`).
+@derive(std.Json)
+pub struct ContractLimits {
+    pub maxKeyBytes: u64
+    pub maxListKeys: u64
+    pub maxPartNumber: u64
+    pub minPartSizeBytes: u64
+    pub presignMaxExpiresSeconds: u64
+    pub s3MetadataBytes: u64
+    pub r2MetadataBytes: u64
+    pub maxBodyBytesDefault: u64
+}
+
+/// JSON schema identifiers advertised by the binary.
+@derive(std.Json)
+pub struct ContractJsonSchemas {
+    pub version: str
+    pub doctor: str
+    pub contract: str
+    pub log: str
+}
+
+/// Schema `bloodfs.contract/v1`. Additive-only: fields keep their names and types; lists and
+/// `limits`/`jsonSchemas` may gain entries in later minor releases. Consumers must ignore unknown
+/// fields and unknown list entries.
+@derive(std.Json)
+pub struct ContractDoc {
+    pub schema: str
+    pub product: str
+    pub version: str
+    pub compatibilityLine: str
+    pub blood: str
+    pub profiles: Vec<str>
+    pub operations: Vec<str>
+    pub cliCommands: Vec<str>
+    pub envVars: Vec<str>
+    pub exitCodes: Vec<str>
+    pub dataFormatMax: u64
+    pub mcpTools: Vec<str>
+    /// Notable S3 operation families answered with `501 NotImplemented` (never supported in 0.1).
+    pub unsupportedOperations: Vec<str>
+    /// Wire features that are implemented and covered by the compatibility suite.
+    pub features: Vec<str>
+    /// Enforced numeric limits.
+    pub limits: ContractLimits
+    /// Machine-readable output schema names.
+    pub jsonSchemas: ContractJsonSchemas
+    /// Fields of each `bloodfs.log/v1` request-log JSON line, in emission order.
+    pub logFields: Vec<str>
+    /// Supported `--profile` values (same as `profiles`, kept as the compatibility-format list).
+    pub formats: Vec<str>
+}
+
+/// Schema `bloodfs.migrate/v1`. Additive-only.
+@derive(std.Json)
+pub struct MigrateDoc {
+    pub schema: str
+    pub version: str
+    pub dataDirState: str
+    pub changed: bool
+    pub exitCode: u8
+}
+
+// ---- pure helpers ----------------------------------------------------------
+
+pub fn doctor_check(name: str, status: str, message: str) -> DoctorCheck {
+    DoctorCheck { name: name.clone(), status: status.clone(), message: message.clone() }
+}
+
+pub fn version_info(state: str) -> VersionInfo {
+    VersionInfo {
+        schema: VERSION_SCHEMA.clone(),
+        product: "bloodfs".clone(),
+        version: core.BUILD_VERSION.clone(),
+        compatibilityLine: core.compatibility_line(),
+        blood: core.BLOOD_VERSION.clone(),
+        dataFormatMin: 1,
+        dataFormatMax: core.DATA_FORMAT_VERSION,
+        dataDirState: state.clone(),
+    }
+}
+
+/// Classifies the text of `format.json` without touching the filesystem:
+/// `"ok"` (formatVersion <= this build's), `"too-new"` (> this build's) or `"unreadable"`
+/// (missing fields, wrong types or malformed JSON). `"memory"` and `"not-initialized"` are
+/// decided by callers that know the data directory.
+pub fn classify_format_text(text: str) -> str {
+    try {
+        let ff: core.FormatFile = std.json.decode<core.FormatFile>(text)?
+        if ff.format_version > core.DATA_FORMAT_VERSION { return "too-new".clone() }
+    } catch {
+        _ => return "unreadable".clone()
+    }
+    "ok".clone()
+}
+
+pub fn check_data_dir(state: str) -> DoctorCheck {
+    if state == "too-new" {
+        return doctor_check("data-dir", "fail", "data directory was written by a newer BloodFS (formatVersion > ${core.DATA_FORMAT_VERSION}); upgrade BloodFS instead of downgrading")
+    }
+    if state == "unreadable" {
+        return doctor_check("data-dir", "fail", "format.json exists but could not be read")
+    }
+    if state == "memory" {
+        return doctor_check("data-dir", "ok", "ephemeral memory mode (BLOODFS_DATA_DIR=memory); data is lost on exit")
+    }
+    if state == "not-initialized" {
+        return doctor_check("data-dir", "ok", "no data directory yet; it will be initialized on first serve (formatVersion ${core.DATA_FORMAT_VERSION})")
+    }
+    doctor_check("data-dir", "ok", "data directory is at formatVersion ${core.DATA_FORMAT_VERSION}")
+}
+
+/// Validates the decoded `format.json` contents: the product tag must be `bloodfs`.
+pub fn format_detail_check(ff: core.FormatFile) -> DoctorCheck {
+    if ff.product != "bloodfs" {
+        return doctor_check("data-format", "fail", "format.json product is '${ff.product}', expected 'bloodfs'; this is not a BloodFS data directory")
+    }
+    doctor_check("data-format", "ok", "format.json: product=bloodfs, format_version=${ff.format_version}, created_with=${ff.created_with}")
+}
+
+pub fn profile_region_message(profile: core.Profile, configured_region: str) -> str {
+    if profile is core.Profile.R2 {
+        let configured: str = configured_region.trim().clone()
+        if configured.is_empty() {
+            return "profile r2 — region auto (r2 ignores BLOODFS_REGION)".clone()
+        }
+        return "profile r2 — region auto (r2 ignores BLOODFS_REGION; configured '$configured' is unused)".clone()
+    }
+    let region_name: str = core.effective_region(profile, configured_region)
+    "profile ${core.profile_name(profile)} — region ${region_name}".clone()
+}
+
+pub fn credential_check(access_key: str, secret_key: str) -> DoctorCheck {
+    if access_key == DEFAULT_ACCESS_KEY && secret_key == DEFAULT_SECRET_KEY {
+        return doctor_check("credentials", "warn", "using the documented development credentials (bloodfs / bloodfs-dev-secret); set BLOODFS_ACCESS_KEY and BLOODFS_SECRET_KEY to change them")
+    }
+    doctor_check("credentials", "ok", "custom credentials configured")
+}
+
+pub fn network_check(host: str) -> DoctorCheck {
+    if host == "0.0.0.0" {
+        return doctor_check("network", "warn", "host 0.0.0.0 exposes the API on all interfaces; BloodFS is for local development and CI only")
+    }
+    doctor_check("network", "ok", "bound to loopback (${host})")
+}
+
+pub fn join_csv(items: Vec<str>) -> str {
+    let out: str = ""
+    for item in items {
+        if !out.is_empty() { out.push(", ") }
+        out.push(item.clone())
+    }
+    out
+}
+
+pub fn invalid_bucket_names(names: Vec<str>) -> Vec<str> {
+    let bad: Vec<str> = []
+    for n in names {
+        if !core.valid_bucket_name(n.clone()) { bad.push(n.clone()) }
+    }
+    bad
+}
+
+pub fn bucket_check(names: Vec<str>) -> DoctorCheck {
+    if names.len() == 0 {
+        return doctor_check("buckets", "ok", "no buckets pre-created (pass --buckets or set BLOODFS_BUCKETS to create buckets at startup)")
+    }
+    let bad: Vec<str> = invalid_bucket_names(names.clone())
+    if bad.len() > 0 {
+        return doctor_check("buckets", "fail", "invalid bucket name(s) in --buckets/BLOODFS_BUCKETS: ${join_csv(bad)} (use 3-63 lowercase letters, digits, dots or hyphens; start and end alphanumeric)")
+    }
+    doctor_check("buckets", "ok", "pre-created bucket(s): ${join_csv(names)}")
+}
+
+/// Removes whitespace and one pair of matching surrounding quotes.
+pub fn strip_quotes(raw: str) -> str {
+    let t: str = raw.trim().clone()
+    let n: u64 = t.len
+    if n >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        return t[1..n - 1].clone()
+    }
+    if n >= 2 && t.starts_with("'") && t.ends_with("'") {
+        return t[1..n - 1].clone()
+    }
+    t
+}
+
+/// Extracts the `toolchain: "0.0.24"` pin from the text of a `workspace.blood` file.
+pub fn parse_workspace_toolchain(text: str) -> Option<str> {
+    let lines: Vec<str> = text.split("\n")
+    for line in lines {
+        let t: str = line.trim().clone()
+        if t.starts_with("toolchain:") {
+            let rest: str = t["toolchain:".len()..t.len].clone()
+            let value: str = strip_quotes(rest)
+            if value.is_empty() { return .None }
+            return .Some(value)
+        }
+    }
+    .None
+}
+
+/// Compares the Blood toolchain this binary was built for (`core.BLOOD_VERSION`) with the
+/// workspace pin when `workspace.blood` is readable from the current directory.
+pub fn toolchain_check(pin: Option<str>) -> DoctorCheck {
+    if pin is .Some(v) {
+        if v == core.BLOOD_VERSION {
+            return doctor_check("toolchain", "ok", "built for Blood ${core.BLOOD_VERSION}; workspace.blood pin matches")
+        }
+        return doctor_check("toolchain", "fail", "built for Blood ${core.BLOOD_VERSION}, but workspace.blood pins ${v}; rebuild with the pinned toolchain")
+    }
+    doctor_check("toolchain", "ok", "built for Blood ${core.BLOOD_VERSION} (no workspace.blood pin found from this directory; cannot cross-check)")
+}
+
+pub fn doctor_exit_code(checks: Vec<DoctorCheck>) -> u8 {
+    for c in checks {
+        if c.status == "fail" { return EXIT_FAILED }
+    }
+    EXIT_OK
+}
+
+pub fn doctor_summary(checks: Vec<DoctorCheck>) -> str {
+    let oks: u64 = 0
+    let warns: u64 = 0
+    let fails: u64 = 0
+    for c in checks {
+        if c.status == "ok" {
+            oks += 1
+        } else if c.status == "warn" {
+            warns += 1
+        } else if c.status == "fail" {
+            fails += 1
+        }
+    }
+    "${oks} ok, ${warns} warn, ${fails} fail"
+}
+
+pub fn doctor_report(state: str, checks: Vec<DoctorCheck>) -> DoctorReport {
+    DoctorReport {
+        schema: DOCTOR_SCHEMA.clone(),
+        version: core.BUILD_VERSION.clone(),
+        ok: doctor_exit_code(checks.clone()) == EXIT_OK,
+        dataDirState: state.clone(),
+        checks: checks.clone(),
+    }
+}
+
+pub fn contract_operations() -> Vec<str> {
+    [
+        "ListBuckets".clone(), "CreateBucket".clone(), "HeadBucket".clone(), "DeleteBucket".clone(), "GetBucketLocation".clone(),
+        "PutBucketCors".clone(), "GetBucketCors".clone(), "DeleteBucketCors".clone(),
+        "ListObjectsV2".clone(), "ListObjects".clone(),
+        "PutObject".clone(), "GetObject".clone(), "HeadObject".clone(), "DeleteObject".clone(), "DeleteObjects".clone(), "CopyObject".clone(),
+        "CreateMultipartUpload".clone(), "UploadPart".clone(), "ListParts".clone(), "CompleteMultipartUpload".clone(),
+        "AbortMultipartUpload".clone(), "ListMultipartUploads".clone(),
+    ]
+}
+
+/// Operation families answered with `501 NotImplemented` (both profiles).
+pub fn contract_unsupported_operations() -> Vec<str> {
+    [
+        "ACLs".clone(), "tagging".clone(), "versioning".clone(), "lifecycle".clone(), "encryption".clone(),
+        "website".clone(), "logging".clone(), "notification".clone(), "replication".clone(), "object-lock".clone(),
+        "policy".clone(), "publicAccessBlock".clone(), "ownershipControls".clone(), "restore".clone(), "select".clone(),
+        "attributes".clone(), "torrent".clone(), "analytics".clone(), "metrics".clone(), "inventory".clone(),
+        "accelerate".clone(), "requestPayment".clone(), "session".clone(), "renameObject".clone(),
+    ]
+}
+
+pub fn contract_features() -> Vec<str> {
+    [
+        "sigv4-header".clone(), "sigv4-presign".clone(), "aws-chunked".clone(),
+        "checksums-crc32".clone(), "checksums-crc32c".clone(), "checksums-crc64nvme".clone(),
+        "checksums-sha1".clone(), "checksums-sha256".clone(),
+        "cors".clone(), "virtual-host-localhost".clone(), "multipart".clone(),
+        "conditional-writes".clone(), "range".clone(),
+    ]
+}
+
+pub fn contract_limits() -> ContractLimits {
+    ContractLimits {
+        maxKeyBytes: core.MAX_KEY_BYTES,
+        maxListKeys: core.MAX_LIST_KEYS,
+        maxPartNumber: core.MAX_PART_NUMBER,
+        minPartSizeBytes: core.MIN_PART_SIZE,
+        presignMaxExpiresSeconds: core.presign_max_expires(core.Profile.S3),
+        s3MetadataBytes: core.max_metadata_bytes(core.Profile.S3),
+        r2MetadataBytes: core.max_metadata_bytes(core.Profile.R2),
+        maxBodyBytesDefault: DEFAULT_MAX_BODY,
+    }
+}
+
+pub fn contract_json_schemas() -> ContractJsonSchemas {
+    ContractJsonSchemas {
+        version: VERSION_SCHEMA.clone(),
+        doctor: DOCTOR_SCHEMA.clone(),
+        contract: CONTRACT_SCHEMA.clone(),
+        log: LOG_SCHEMA.clone(),
+    }
+}
+
+pub fn contract_log_fields() -> Vec<str> {
+    [
+        "seq".clone(), "time".clone(), "requestId".clone(), "method".clone(), "path".clone(),
+        "status".clone(), "bytesSent".clone(), "durationMs".clone(), "errorCode".clone(),
+    ]
+}
+
+/// Complete `bloodfs.contract/v1` document. Additive-only: append new fields/entries, never
+/// rename, reorder meaning, or remove existing ones within the `/v1` schema.
+pub fn contract_doc() -> ContractDoc {
+    ContractDoc {
+        schema: CONTRACT_SCHEMA.clone(),
+        product: "bloodfs".clone(),
+        version: core.BUILD_VERSION.clone(),
+        compatibilityLine: core.compatibility_line(),
+        blood: core.BLOOD_VERSION.clone(),
+        profiles: ["s3".clone(), "r2".clone()],
+        operations: contract_operations(),
+        cliCommands: ["serve".clone(), "version".clone(), "doctor".clone(), "contract".clone(), "migrate".clone(), "help".clone()],
+        envVars: [
+            "BLOODFS_PROFILE".clone(), "BLOODFS_ACCESS_KEY".clone(), "BLOODFS_SECRET_KEY".clone(), "BLOODFS_REGION".clone(),
+            "BLOODFS_DATA_DIR".clone(), "BLOODFS_PORT".clone(), "BLOODFS_HOST".clone(), "BLOODFS_BUCKETS".clone(),
+            "BLOODFS_LOG_FORMAT".clone(), "BLOODFS_MAX_BODY_BYTES".clone(), "BLOODFS_MAX_HEAD_BYTES".clone(),
+            "BLOODFS_MAX_HEADERS".clone(), "BLOODFS_CLOCK_SKEW_SECONDS".clone(), "BLOODFS_AUTO_MIGRATE".clone(),
+        ],
+        exitCodes: ["0".clone(), "1".clone(), "2".clone(), "3".clone(), "4".clone(), "5".clone()],
+        dataFormatMax: core.DATA_FORMAT_VERSION,
+        mcpTools: [],
+        unsupportedOperations: contract_unsupported_operations(),
+        features: contract_features(),
+        limits: contract_limits(),
+        jsonSchemas: contract_json_schemas(),
+        logFields: contract_log_fields(),
+        formats: ["s3".clone(), "r2".clone()],
+    }
+}
+
+/// Exit code for `bloodfs migrate`: 3 when the data directory is newer than this binary,
+/// 1 when `format.json` cannot be read, 0 otherwise (memory, not-initialized, ok).
+pub fn migrate_exit_code(state: str) -> u8 {
+    if state == "too-new" { return EXIT_TOO_NEW }
+    if state == "unreadable" { return EXIT_FAILED }
+    EXIT_OK
+}
+
+/// Human message for `bloodfs migrate` (or `migrate --check`). v0.1 only knows formatVersion 1,
+/// so migration never writes anything; `check_only` only changes the message prefix.
+pub fn migrate_message(state: str, check_only: bool) -> str {
+    let prefix: str = if check_only { "bloodfs migrate --check" } else { "bloodfs migrate" }
+    if state == "too-new" {
+        return "${prefix}: data directory format is newer than this binary (exit ${EXIT_TOO_NEW}); upgrade BloodFS instead of downgrading".clone()
+    }
+    if state == "unreadable" {
+        return "${prefix}: format.json exists but could not be read; refusing to touch the data directory (exit ${EXIT_FAILED})".clone()
+    }
+    if state == "memory" {
+        return "${prefix}: memory mode has no persistent data to migrate; nothing to do".clone()
+    }
+    if state == "not-initialized" {
+        return "${prefix}: data directory is not initialized yet; nothing to migrate (no files were created; the first serve initializes formatVersion ${core.DATA_FORMAT_VERSION})".clone()
+    }
+    "${prefix}: data directory is compatible (v0.1 supports formatVersion ${core.DATA_FORMAT_VERSION} only); no migration required".clone()
+}
+
+pub fn migrate_doc(state: str) -> MigrateDoc {
+    MigrateDoc {
+        schema: MIGRATE_SCHEMA.clone(),
+        version: core.BUILD_VERSION.clone(),
+        dataDirState: state.clone(),
+        changed: false,
+        exitCode: migrate_exit_code(state),
+    }
+}
+
+/// `--check` is positional-free: the config layer accepts and strips/ignores it, so the command
+/// re-reads argv to know whether to phrase output as a check.
+pub fn has_check_flag(args: Vec<str>) -> bool {
+    for a in args {
+        if a == "--check" { return true }
+    }
+    false
+}
+
+// ---- filesystem-backed helpers --------------------------------------------
+
+/// "memory" | "not-initialized" | "ok" | "too-new" | "unreadable"
+pub fn data_dir_state(cfg: Config) -> str needs { std.sys.Fs } {
+    if cfg.memory { return "memory".clone() }
+    let fpath: str = "${cfg.data_dir}/format.json"
+    let exists: bool = try { std.sys.Fs.exists(fpath.clone())? } catch { _ => false }
+    if !exists {
+        return "not-initialized".clone()
+    }
+    let text: str = try { std.sys.Fs.read_text(fpath)? } catch { _ => return "unreadable".clone() }
+    classify_format_text(text)
+}
+
+fn read_format_file(cfg: Config) -> Option<core.FormatFile> needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text("${cfg.data_dir}/format.json")? } catch { _ => return .None }
+    try { .Some(std.json.decode<core.FormatFile>(text)?) } catch { _ => .None }
+}
+
+fn read_workspace_pin() -> Option<str> needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text("workspace.blood")? } catch { _ => return .None }
+    parse_workspace_toolchain(text)
+}
+
+fn port_available(host: str, port: u16) -> bool needs { std.sys.Net } {
+    let addr: std.sys.SocketAddr = if host == "0.0.0.0" {
+        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0), port)
+    } else {
+        std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(2130706433), port)
+    }
+    try {
+        let fd: std.os.Fd = std.sys.Net.listen(addr, std.sys.ListenOptions { backlog: 16 })?
+        std.sys.Net.close_quiet(move fd)
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Probes write access without leaving files behind: creates and immediately removes a
+/// pid-named temp file inside an existing data directory. Skipped in memory mode and when the
+/// directory does not exist yet (nothing has been initialized).
+fn writability_check(cfg: Config) -> Option<DoctorCheck> needs { std.sys.Fs } {
+    if cfg.memory { return .None }
+    let dir_exists: bool = try { std.sys.Fs.exists(cfg.data_dir.clone())? } catch { _ => false }
+    if !dir_exists { return .None }
+    let tmp: str = "${cfg.data_dir}/.bloodfs-doctor-${std.os.current_pid()}.tmp"
+    let wrote: bool = try {
+        std.sys.Fs.write(tmp.clone(), std.bytes.of_str("bloodfs doctor write probe\n"))?
+        true
+    } catch {
+        _ => false
+    }
+    if !wrote {
+        return .Some(doctor_check("writable", "fail", "data directory ${cfg.data_dir} is not writable; the server cannot persist format.json or objects there"))
+    }
+    let removed: bool = try { std.sys.Fs.remove(tmp.clone())?; true } catch { _ => false }
+    if !removed {
+        return .Some(doctor_check("writable", "warn", "data directory ${cfg.data_dir} is writable, but the probe file could not be removed: ${tmp}"))
+    }
+    .Some(doctor_check("writable", "ok", "data directory ${cfg.data_dir} is writable"))
+}
+
+// ---- commands --------------------------------------------------------------
+
+pub fn cmd_version(cfg: Config) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let state: str = data_dir_state(cfg.clone())
+    let info: VersionInfo = version_info(state.clone())
+    if cfg.json {
+        stdout_line("${std.json.encode(info)}\n")
+    } else {
+        stdout_line("bloodfs ${info.version} (compatibility line ${info.compatibilityLine})\n")
+        stdout_line("Blood toolchain: ${info.blood}\n")
+        stdout_line("Data format: ${info.dataFormatMax} (min ${info.dataFormatMin}, max ${info.dataFormatMax}) — data directory: ${info.dataDirState}\n")
+    }
+    // `version` is informational: even a too-new or unreadable data directory exits 0 here;
+    // `doctor` and `migrate` report and gate on those states.
+    EXIT_OK
+}
+
+pub fn cmd_doctor(cfg: Config) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Net } {
+    let state: str = data_dir_state(cfg.clone())
+    let checks: Vec<DoctorCheck> = []
+    checks.push(check_data_dir(state.clone()))
+    if state == "ok" {
+        if read_format_file(cfg.clone()) is .Some(ff) {
+            checks.push(format_detail_check(ff))
+        } else {
+            checks.push(doctor_check("data-format", "fail", "format.json could not be read or decoded"))
+        }
+    }
+    checks.push(doctor_check("profile", "ok", profile_region_message(cfg.profile, cfg.signing_region.clone())))
+    checks.push(credential_check(cfg.access_key.clone(), cfg.secret_key.clone()))
+    checks.push(network_check(cfg.host.clone()))
+    if port_available(cfg.host.clone(), cfg.port) {
+        checks.push(doctor_check("port", "ok", "port ${cfg.port} is available"))
+    } else {
+        checks.push(doctor_check("port", "warn", "port ${cfg.port} is already in use (a BloodFS server may already be running)"))
+    }
+    checks.push(bucket_check(cfg.buckets.clone()))
+    checks.push(toolchain_check(read_workspace_pin()))
+    if writability_check(cfg.clone()) is .Some(wc) {
+        checks.push(wc)
+    }
+    let report: DoctorReport = doctor_report(state.clone(), checks.clone())
+    if cfg.json {
+        stdout_line("${std.json.encode(report)}\n")
+    } else {
+        let summary: str = doctor_summary(checks.clone())
+        stdout_line("bloodfs doctor — ${core.BUILD_VERSION} (Blood ${core.BLOOD_VERSION})\n")
+        for c in checks {
+            stdout_line("[${c.status}] ${c.name}: ${c.message}\n")
+        }
+        stdout_line("summary: ${summary}\n")
+    }
+    doctor_exit_code(checks)
+}
+
+pub fn cmd_contract() -> u8 needs { std.sys.Stdio } {
+    let doc: ContractDoc = contract_doc()
+    stdout_line("${std.json.encode(doc)}\n")
+    EXIT_OK
+}
+
+/// v0.1 has only formatVersion 1, so `migrate` (with or without `--check`) never writes or
+/// creates files. `cfg.auto_migrate` (BLOODFS_AUTO_MIGRATE / --no-migrate) is a server-startup
+/// concern and is intentionally not consulted here.
+pub fn cmd_migrate(cfg: Config) -> u8 needs { std.sys.Host, std.sys.Stdio, std.sys.Fs } {
+    let state: str = data_dir_state(cfg.clone())
+    let check_only: bool = has_check_flag(std.os.args())
+    let code: u8 = migrate_exit_code(state.clone())
+    if cfg.json {
+        let doc: MigrateDoc = migrate_doc(state.clone())
+        stdout_line("${std.json.encode(doc)}\n")
+        return code
+    }
+    let message: str = migrate_message(state.clone(), check_only)
+    if code == EXIT_OK {
+        stdout_line("${message}\n")
+    } else {
+        std.sys.Stdio.eprintln(message)
+    }
+    code
+}

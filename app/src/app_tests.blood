@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace bloodfs
+
+test "aws-chunked decoder handles unsigned chunks and trailers" {
+    let wire: str = "5\r\nhello\r\n6\r\n world\r\n0\r\nx-amz-checksum-crc64nvme:gc/wETs+wzc=\r\n\r\n"
+    let res: ChunkedResult = decode_aws_chunked(std.bytes.of_str(wire).view_of())
+    assert res.ok
+    assert (std.bytes.to_str(res.body.view_of()) ?? "") == "hello world"
+    assert res.trailers.len() == 1
+    assert res.trailers[0].name == "x-amz-checksum-crc64nvme"
+    assert res.trailers[0].value == "gc/wETs+wzc="
+}
+
+test "aws-chunked decoder tolerates chunk signatures and rejects truncation" {
+    let signed: str = "5;chunk-signature=deadbeef\r\nhello\r\n0;chunk-signature=beef\r\n\r\n"
+    let ok_res: ChunkedResult = decode_aws_chunked(std.bytes.of_str(signed).view_of())
+    assert ok_res.ok && (std.bytes.to_str(ok_res.body.view_of()) ?? "") == "hello"
+    let truncated: ChunkedResult = decode_aws_chunked(std.bytes.of_str("5\r\nhel").view_of())
+    assert !truncated.ok
+    let garbled: ChunkedResult = decode_aws_chunked(std.bytes.of_str("zz\r\nhello\r\n0\r\n\r\n").view_of())
+    assert !garbled.ok
+    let no_terminator: ChunkedResult = decode_aws_chunked(std.bytes.of_str("5\r\nhello\r\n").view_of())
+    assert !no_terminator.ok
+}
+
+test "parse_request path-style and virtual-host addressing" {
+    let headers: str = "Host: 127.0.0.1:9000\r\nX-Amz-Date: 20260101T000000Z\r\nContent-Type: text/plain\r\n"
+    let req: Req = parse_request("PUT".clone(), "/mybucket/dir/a%20b%2Bc.txt?partNumber=2".clone(), headers.clone(), [])
+    assert !req.virtual_host
+    assert req.bucket == "mybucket"
+    assert req.key == "dir/a b+c.txt"
+    assert req.raw_query == "partNumber=2"
+    assert req.raw_path == "/mybucket/dir/a%20b%2Bc.txt"
+    assert core.header_get(req.headers, "content-type") == .Some("text/plain")
+    // Trailing slash is part of the key; empty key means bucket-level.
+    let req2: Req = parse_request("PUT".clone(), "/mybucket/dir/".clone(), headers.clone(), [])
+    assert req2.bucket == "mybucket" && req2.key == "dir/"
+    let req3: Req = parse_request("GET".clone(), "/mybucket?list-type=2".clone(), headers.clone(), [])
+    assert req3.bucket == "mybucket" && req3.key == "" && req3.raw_query == "list-type=2"
+    let req4: Req = parse_request("GET".clone(), "/".clone(), headers.clone(), [])
+    assert req4.bucket == "" && req4.key == ""
+    // Virtual-hosted style: bucket.localhost.
+    let vheaders: str = "Host: my.bucket.localhost:9000\r\n"
+    let req5: Req = parse_request("GET".clone(), "/dir/hello%20world.txt".clone(), vheaders, [])
+    assert req5.virtual_host && req5.bucket == "my.bucket" && req5.key == "dir/hello world.txt"
+    // Double slashes and leading-slash keys are preserved, never normalized.
+    let req6: Req = parse_request("GET".clone(), "/b/a//b/./c".clone(), headers.clone(), [])
+    assert req6.bucket == "b" && req6.key == "a//b/./c"
+}
+
+test "parse_request strips aws-chunked from content-encoding" {
+    let headers: str = "Host: localhost\r\nContent-Encoding: aws-chunked\r\nx-amz-decoded-content-length: 5\r\n"
+    let req: Req = parse_request("PUT".clone(), "/b/k".clone(), headers, std.bytes.of_str("5\r\nhello\r\n0\r\n\r\n").view_of())
+    assert req.was_chunked && req.decode_ok
+    assert (std.bytes.to_str(req.body.view_of()) ?? "") == "hello"
+    assert req.content_encoding == ""
+    let headers2: str = "Host: localhost\r\nContent-Encoding: gzip, aws-chunked\r\n"
+    let req2: Req = parse_request("PUT".clone(), "/b/k".clone(), headers2, std.bytes.of_str("0\r\n\r\n").view_of())
+    assert req2.content_encoding == "gzip"
+}
+
+test "header token helpers" {
+    assert header_token_contains("gzip, aws-chunked", "aws-chunked")
+    assert !header_token_contains("gzip", "aws-chunked")
+    assert strip_header_token("gzip, aws-chunked", "aws-chunked") == "gzip"
+    assert strip_header_token("aws-chunked", "aws-chunked") == ""
+    assert log_safe("a\nb\rc\td") == "a b c d"
+    let id: str = make_request_id(42, 1_798_390_780)
+    assert id.len() == 16
+    assert id != make_request_id(43, 1_798_390_780)
+}
+
+test "cors configuration parsing" {
+    let xml_text: str = "<CORSConfiguration><CORSRule><AllowedOrigin>http://example.com</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3000</MaxAgeSeconds></CORSRule></CORSConfiguration>"
+    let parsed = parse_cors_rules(std.bytes.of_str(xml_text))
+    if parsed is .Some(rules) {
+        assert rules.len() == 1
+        assert rules[0].allowed_origins[0] == "http://example.com"
+        assert rules[0].allowed_methods.len() == 2
+        assert rules[0].max_age_seconds == 3000
+    } else {
+        assert false
+    }
+    assert parse_cors_rules(std.bytes.of_str("<CORSConfiguration></CORSConfiguration>")) == .None
+    assert parse_cors_rules(std.bytes.of_str("<CORSConfiguration><CORSRule><AllowedMethod>GET</AllowedMethod></CORSRule></CORSConfiguration>")) == .None
+    assert parse_cors_rules(std.bytes.of_str("<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>BREW</AllowedMethod></CORSRule></CORSConfiguration>")) == .None
+    assert parse_cors_rules(std.bytes.of_str("not xml")) == .None
+}
+
+test "response writer frames keep-alive, HEAD and 204" {
+    let tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let date: [u8] = std.bytes.of_str("Date: Sun, 27 Dec 2026 16:59:40 GMT\r\n").view_of()
+    let r: Resp = resp_text(200, "hi")
+    write_response(mut tx, r, date, false, false, "0123456789abcdef")
+    let text: str = std.bytes.to_str(tx.view_of()) ?? ""
+    assert text.starts_with("HTTP/1.1 200 OK\r\nServer: bloodfs\r\nx-amz-request-id: 0123456789abcdef\r\n")
+    assert text.contains("Content-Length: 2\r\n")
+    assert !text.contains("Connection: close")
+    assert text.ends_with("\r\n\r\nhi")
+    let tx2: std.bytes.Bytes = std.bytes.Bytes.new()
+    let r2: Resp = resp_bytes(200, "text/plain", std.bytes.of_str("hello"))
+    write_response(mut tx2, r2, date, true, true, "ffffffffffffffff")
+    let text2: str = std.bytes.to_str(tx2.view_of()) ?? ""
+    assert text2.contains("Content-Length: 5\r\n") && text2.contains("Connection: close\r\n")
+    assert text2.ends_with("\r\n\r\n")
+    let tx3: std.bytes.Bytes = std.bytes.Bytes.new()
+    write_response(mut tx3, resp_empty(204), date, false, false, "0123456789abcdef")
+    let text3: str = std.bytes.to_str(tx3.view_of()) ?? ""
+    assert !text3.contains("Content-Length") && text3.ends_with("\r\n\r\n")
+}

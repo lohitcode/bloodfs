@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 BloodFS contributors
+#
+# Weekly (and on-demand / repository_dispatch) canary: try the newest Blood
+# toolchain against BloodFS on a throwaway checkout and report whether the
+# platform layer still compiles. Files an issue when a newer Blood release breaks
+# the build, before BloodFS has to adopt it.
+name: blood-canary
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  repository_dispatch:
+    types: [blood-release]
+  workflow_dispatch:
+    inputs:
+      blood_version:
+        description: "Blood version to test (X.Y.Z; default: latest upstream release)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  canary:
+    name: build against newest Blood toolchain
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve Blood versions
+        id: resolve
+        env:
+          REQUESTED_VERSION: ${{ inputs.blood_version }}
+          DISPATCH_VERSION: ${{ github.event.client_payload.version }}
+        run: |
+          set -euo pipefail
+          PINNED="$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' workspace.blood | head -n1)"
+          NEW="${REQUESTED_VERSION:-${DISPATCH_VERSION:-}}"
+          NEW="${NEW#v}"
+          if [ -z "$NEW" ]; then
+            NEW="$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name' | sed 's/^v//')"
+          fi
+          echo "pinned=${PINNED} new=${NEW}"
+          {
+            echo "pinned=${PINNED}"
+            echo "new=${NEW}"
+            if [ -z "$NEW" ] || [ "$NEW" = "$PINNED" ]; then echo "skip=true"; else echo "skip=false"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Nothing newer to test
+        if: steps.resolve.outputs.skip == 'true'
+        run: echo "::notice::Pinned Blood (${{ steps.resolve.outputs.pinned }}) is already the newest available version; nothing to canary."
+
+      - name: Canary build against Blood ${{ steps.resolve.outputs.new }}
+        id: canary
+        if: steps.resolve.outputs.skip != 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          NEW="${{ steps.resolve.outputs.new }}"
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${NEW}/tools/install/install.sh" -o "$RUNNER_TEMP/blood-install.sh"
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$NEW" --root "$HOME/.blood" --no-default
+          export PATH="$HOME/.blood/toolchains/v${NEW}:$PATH"
+          blood --version
+          # Throwaway checkout: move the pin and lock to the new toolchain.
+          sed -i -E "s/^([[:space:]]*toolchain:[[:space:]]*\")[0-9.]+(\".*)$/\1${NEW}\2/" workspace.blood
+          grep -F "toolchain:" workspace.blood
+          blood pkg update
+          blood pkg fetch
+          echo "== blood check platform/ =="
+          blood check platform/
+          echo "== blood check (workspace) =="
+          blood check
+          echo "== blood lint =="
+          blood lint
+          echo "== blood test =="
+          blood test
+          echo "== build =="
+          BLOOD_CPU=generic blood build bloodfs.main -o bloodfs-canary
+          ./bloodfs-canary version
+          echo "Canary build succeeded on Blood ${NEW}."
+
+      - name: File or update canary issue on failure
+        if: steps.resolve.outputs.skip != 'true' && steps.canary.outcome == 'failure'
+        env:
+          NEW: ${{ steps.resolve.outputs.new }}
+          PINNED: ${{ steps.resolve.outputs.pinned }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE="Blood canary: Blood ${NEW} does not build BloodFS"
+          BODY="$(printf 'The weekly Blood canary failed to build BloodFS %s with Blood `%s` (currently pinned: `%s`).\n\nRun: %s\n\nNext steps: read the run log, check `~/.blood/toolchains/v%s/share/migrations/UPGRADE.md` and `api-diff.txt`, and fix breakage adapter-first in `platform/` (see docs/UPGRADING.md Part B).\n' "${GITHUB_SHA:0:7}" "$NEW" "$PINNED" "$RUN_URL" "$NEW")"
+          existing="$(gh issue list --state open --search "${TITLE} in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi

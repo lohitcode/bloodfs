@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace core
+
+test "bucket name rules" {
+    assert valid_bucket_name("app-uploads")
+    assert valid_bucket_name("my.bucket.1")
+    assert !valid_bucket_name("ab")
+    assert !valid_bucket_name("App-Uploads")
+    assert !valid_bucket_name("-leading")
+    assert !valid_bucket_name("trailing-")
+    assert !valid_bucket_name("double..dot")
+    assert !valid_bucket_name("has_underscore")
+    assert !valid_bucket_name("192.168.1.1")
+    assert !valid_bucket_name("")
+}
+
+test "etag helpers and multipart etag" {
+    assert quote_etag("abc") == "\"abc\""
+    assert unquote_etag("\"abc\"") == "abc"
+    assert unquote_etag("W/\"abc\"") == "abc"
+    let part_a: str = md5_hex(std.bytes.of_str("hello"))
+    let part_b: str = md5_hex(std.bytes.of_str("world"))
+    let mp: str = multipart_etag([part_a.clone(), part_b.clone()])
+    let raw_a: Vec<u8> = std.enc.hex_decode_vec(part_a) ?? []
+    let raw_b: Vec<u8> = std.enc.hex_decode_vec(part_b) ?? []
+    let cat: std.bytes.Bytes = std.bytes.Bytes.new()
+    cat.push_bytes(raw_a.view_of())
+    cat.push_bytes(raw_b.view_of())
+    assert mp == "${md5_hex(cat.view_of())}-2"
+}
+
+test "read conditions" {
+    let lm: i64 = 1_798_390_780
+    let etag: str = "abc123"
+    assert evaluate_read_conditions(etag, lm, .Some("\"abc123\""), .None, .None, .None) == .Proceed
+    assert evaluate_read_conditions(etag, lm, .Some("\"other\""), .None, .None, .None) == .PreconditionFailed
+    assert evaluate_read_conditions(etag, lm, .Some("W/\"abc123\""), .None, .None, .None) == .PreconditionFailed
+    assert evaluate_read_conditions(etag, lm, .Some("*"), .None, .None, .None) == .Proceed
+    assert evaluate_read_conditions(etag, lm, .None, .Some("\"abc123\""), .None, .None) == .NotModified
+    assert evaluate_read_conditions(etag, lm, .None, .Some("W/\"abc123\""), .None, .None) == .NotModified
+    assert evaluate_read_conditions(etag, lm, .None, .Some("\"other\""), .None, .None) == .Proceed
+    assert evaluate_read_conditions(etag, lm, .None, .None, .Some(lm), .None) == .NotModified
+    assert evaluate_read_conditions(etag, lm, .None, .None, .Some(lm - 1), .None) == .Proceed
+    assert evaluate_read_conditions(etag, lm, .None, .None, .None, .Some(lm - 1)) == .PreconditionFailed
+    // If-None-Match present and passing overrides If-Modified-Since.
+    assert evaluate_read_conditions(etag, lm, .None, .Some("\"other\""), .Some(lm), .None) == .Proceed
+}
+
+test "write conditions (R2 conditional operations semantics)" {
+    let lm: i64 = 1_000
+    let etag: str = "e1"
+    // Key missing.
+    assert !evaluate_write_conditions(false, "", 0, .Some("*"), .None, .None, .None)
+    assert evaluate_write_conditions(false, "", 0, .None, .Some("*"), .None, .None)
+    assert !evaluate_write_conditions(false, "", 0, .None, .None, .Some(500), .None)
+    assert evaluate_write_conditions(false, "", 0, .None, .None, .None, .Some(500))
+    // Key exists.
+    assert evaluate_write_conditions(true, etag, lm, .Some("\"e1\""), .None, .None, .None)
+    assert !evaluate_write_conditions(true, etag, lm, .Some("\"e2\""), .None, .None, .None)
+    assert !evaluate_write_conditions(true, etag, lm, .None, .Some("*"), .None, .None)
+    assert !evaluate_write_conditions(true, etag, lm, .None, .Some("\"e1\""), .None, .None)
+    assert evaluate_write_conditions(true, etag, lm, .None, .Some("\"e2\""), .None, .None)
+    assert evaluate_write_conditions(true, etag, lm, .None, .None, .Some(999), .None)
+    assert !evaluate_write_conditions(true, etag, lm, .None, .None, .Some(1000), .None)
+    assert evaluate_write_conditions(true, etag, lm, .None, .None, .None, .Some(1000))
+    assert !evaluate_write_conditions(true, etag, lm, .None, .None, .None, .Some(999))
+}
+
+test "range parsing" {
+    assert parse_range("bytes=0-4", 10) == .Partial { start: 0, end: 4 }
+    assert parse_range("bytes=5-", 10) == .Partial { start: 5, end: 9 }
+    assert parse_range("bytes=-3", 10) == .Partial { start: 7, end: 9 }
+    assert parse_range("bytes=-30", 10) == .Partial { start: 0, end: 9 }
+    assert parse_range("bytes=0-100", 10) == .Partial { start: 0, end: 9 }
+    assert parse_range("bytes=10-", 10) == .Unsatisfiable
+    assert parse_range("bytes=0-0", 0) == .Unsatisfiable
+    assert parse_range("bytes=5-2", 10) == .Unsatisfiable
+    assert parse_range("bytes=-0", 10) == .Unsatisfiable
+    assert parse_range("bytes=0-1,3-4", 10) == .Full
+    assert parse_range("items=0-4", 10) == .Full
+    assert parse_range("bytes=abc", 10) == .Full
+}
+
+priv fn le(key: str, n: u64) -> ListEntry {
+    ListEntry { key: key.clone(), size: n, etag: "e", last_modified: 1, storage_class: "STANDARD" }
+}
+
+test "list objects: prefix, delimiter, pagination" {
+    let entries: Vec<ListEntry> = [le("a.txt", 1), le("b.txt", 2), le("dir/1.txt", 3), le("dir/2.txt", 4), le("dir/sub/x.txt", 5), le("z.txt", 6)]
+    let r: ListResult = list_objects(entries, "", "/", "", 1000)
+    assert r.contents.len() == 3 && r.common_prefixes.len() == 1 && !r.is_truncated
+    assert r.common_prefixes[0] == "dir/"
+    assert r.contents[0].key == "a.txt" && r.contents[1].key == "b.txt" && r.contents[2].key == "z.txt"
+    assert r.key_count == 4
+    // Prefix filter.
+    let r2: ListResult = list_objects(entries, "dir/", "", "", 1000)
+    assert r2.contents.len() == 3 && r2.common_prefixes.len() == 0
+    // Delimiter inside prefix.
+    let r3: ListResult = list_objects(entries, "dir/", "/", "", 1000)
+    assert r3.contents.len() == 2 && r3.common_prefixes.len() == 1 && r3.common_prefixes[0] == "dir/sub/"
+    // Pagination with max-keys=2 and delimiter: page1 = a.txt, b.txt ; page2 = dir/ (common prefix), z.txt.
+    let p1: ListResult = list_objects(entries, "", "/", "", 2)
+    assert p1.contents.len() == 2 && p1.is_truncated && p1.next_cursor == "b.txt"
+    let p2: ListResult = list_objects(entries, "", "/", p1.next_cursor, 2)
+    assert p2.contents.len() == 1 && p2.common_prefixes.len() == 1 && !p2.is_truncated
+    assert p2.common_prefixes[0] == "dir/" && p2.contents[0].key == "z.txt"
+    assert p2.next_cursor == "z.txt"
+    // Start-after semantics.
+    let s1: ListResult = list_objects(entries, "", "", "b.txt", 1000)
+    assert s1.contents.len() == 4 && s1.contents[0].key == "dir/1.txt"
+    assert list_objects(entries, "", "", "", 0).key_count == 0
+    assert prefix_successor("dir/") == "dir0"
+    assert prefix_successor("abc") == "abd"
+    let all_ff: str = "a"
+    assert prefix_successor(all_ff) == "b"
+}

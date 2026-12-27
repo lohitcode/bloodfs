@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+// Storage engine: in-memory state mirrored to an on-disk data directory (formatVersion 1).
+Package {
+    name: "store"
+    version: "0.1.0"
+    caps: [.Fs, .Clock]
+    deps: [
+        Dep { name: "core" }
+    ]
+}

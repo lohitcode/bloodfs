@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Byte-range parsing for GET/HEAD (`Range: bytes=...`). Single ranges only; multi-range and
+/// unknown units fall back to the full object, matching S3's practical behavior.
+namespace core
+
+@derive(std.Eq, std.Show, Copy)
+pub enum RangeResult {
+    Full
+    Partial { start: u64, end: u64 }
+    Unsatisfiable
+}
+
+pub fn parse_range(value: str, size: u64) -> RangeResult {
+    let v: str = value.trim()
+    if !v.starts_with("bytes=") { return .Full }
+    let spec: str = v[6..v.len].trim()
+    if spec.contains(",") { return .Full }
+    let dash: Option<u64> = try { .Some(spec.find("-")?) } catch { _ => .None }
+    if dash is .None { return .Full }
+    let at: u64 = dash ?? 0
+    let left: str = spec[0..at].trim()
+    let right: str = spec[at + 1..spec.len].trim()
+    if size == 0 { return .Unsatisfiable }
+    if left.is_empty() {
+        // Suffix range: last N bytes.
+        if right.is_empty() { return .Full }
+        let n: u64 = std.num.parse_u64(right) ?? 0
+        if n == 0 { return .Unsatisfiable }
+        if n >= size { return .Partial { start: 0, end: size - 1 } }
+        return .Partial { start: size - n, end: size - 1 }
+    }
+    let start: u64 = try { std.num.parse_u64(left)? } catch { _ => return .Full }
+    if start >= size { return .Unsatisfiable }
+    if right.is_empty() {
+        return .Partial { start, end: size - 1 }
+    }
+    let raw_end: u64 = try { std.num.parse_u64(right)? } catch { _ => return .Full }
+    if raw_end < start { return .Unsatisfiable }
+    let end: u64 = if raw_end > size - 1 { size - 1 } else { raw_end }
+    .Partial { start, end }
+}

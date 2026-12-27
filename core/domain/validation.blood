@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Request validation rules shared by both profiles (limits differ per profile in core/profile).
+namespace core
+
+/// S3 bucket naming rules: 3-63 chars, lowercase letters/digits/hyphen/dot, start and end
+/// alphanumeric, no adjacent dots, not formatted as an IPv4 address.
+pub fn valid_bucket_name(name: str) -> bool {
+    let n: u64 = name.len()
+    if n < 3 || n > 63 { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(name)
+    let prev_dot: bool = false
+    let dots: u64 = 0
+    for i in 0..n {
+        let b: u8 = bytes[i]
+        let alnum: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if alnum {
+            prev_dot = false
+        } else if b == '-' || b == '.' {
+            if i == 0 || i == n - 1 { return false }
+            if b == '.' {
+                if prev_dot { return false }
+                prev_dot = true
+                dots += 1
+            } else {
+                prev_dot = false
+            }
+        } else {
+            return false
+        }
+    }
+    // Reject IPv4-address-shaped names (e.g. 192.168.1.1).
+    if dots == 3 {
+        let parts: Vec<str> = name.split(".")
+        let all_numeric: bool = true
+        for p in parts {
+            if p.is_empty() { all_numeric = false }
+            for b in std.bytes.of_str(p) {
+                if b < '0' || b > '9' { all_numeric = false }
+            }
+        }
+        if all_numeric { return false }
+    }
+    true
+}
+
+/// Object key rule: 1..max_bytes UTF-8 bytes (max 1024 for both profiles).
+pub fn valid_key(key: str, max_bytes: u64) -> bool {
+    key.len() >= 1 && key.len() <= max_bytes
+}
+
+/// Quotes an ETag for HTTP headers and XML.
+pub fn quote_etag(etag: str) -> str {
+    "\"$etag\""
+}
+
+/// Removes surrounding quotes and an optional weak prefix from an ETag token.
+pub fn unquote_etag(token: str) -> str {
+    let t: str = token.trim()
+    let s: str = t.clone()
+    if s.starts_with("W/") || s.starts_with("w/") { s = s[2..s.len].clone() }
+    if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") {
+        s = s[1..s.len - 1].clone()
+    }
+    s
+}

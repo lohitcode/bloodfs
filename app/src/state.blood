@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Shared server state: the storage engine, counters and the bounded request-log ring.
+/// The same state backs the S3 data plane and (in 0.2+) the optional web UI on port 9001.
+namespace bloodfs
+
+pub const LOG_RING_CAPACITY: u64 = 1000
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LogEntry {
+    pub seq: u64
+    pub time: str
+    pub requestId: str
+    pub method: str
+    pub path: str
+    pub status: u16
+    pub bytesSent: u64
+    pub durationMs: u64
+    pub errorCode: str
+}
+
+pub struct ServerState {
+    pub store: store.Store
+    pub startedAt: i64
+    pub requests: u64
+    pub logNextSeq: u64
+    pub logs: Vec<LogEntry>
+    pub bytesIn: u64
+    pub bytesOut: u64
+}
+
+pub fn new_state(st: store.Store, now: i64) -> ServerState {
+    ServerState {
+        store: st.clone(),
+        startedAt: now,
+        requests: 0,
+        logNextSeq: 0,
+        logs: [],
+        bytesIn: 0,
+        bytesOut: 0,
+    }
+}
+
+/// Appends a log entry to the bounded ring buffer (oldest entries are dropped past capacity).
+pub fn push_log(mut st: ServerState, entry: LogEntry) {
+    while st.logs.len() >= LOG_RING_CAPACITY {
+        st.logs = st.logs.slice(1, st.logs.len())
+    }
+    st.logs.push(entry.clone())
+}

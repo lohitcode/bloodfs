@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Compatibility profiles: one wire API, two policy tables (`s3` strict AWS S3 semantics,
+/// `r2` Cloudflare R2 semantics). Profiles change defaults, region rules, limits and which
+/// headers/operations are rejected; they never fork the API shape.
+namespace core
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Profile {
+    S3
+    R2
+}
+
+pub fn parse_profile(name: str) -> Option<Profile> {
+    let n: str = ascii_lower(name.trim())
+    if n == "s3" { return .Some(.S3) }
+    if n == "r2" { return .Some(.R2) }
+    .None
+}
+
+pub fn profile_name(p: Profile) -> str {
+    match p {
+        .S3 => "s3"
+        .R2 => "r2"
+    }
+}
+
+/// Default region/credential-scope region for a profile.
+pub fn default_region(p: Profile) -> str {
+    match p {
+        .S3 => "us-east-1"
+        .R2 => "auto"
+    }
+}
+
+/// Effective region for the profile given the operator-configured region.
+pub fn effective_region(p: Profile, configured: str) -> str {
+    match p {
+        .S3 => if configured.trim().is_empty() { "us-east-1" } else { configured.trim() },
+        .R2 => {
+            // R2 always serves region `auto`; empty and us-east-1 alias to auto.
+            "auto"
+        }
+    }
+}
+
+/// Whether the region string in the SigV4 credential scope is acceptable.
+pub fn region_accepted(p: Profile, configured: str, used: str) -> bool {
+    let u: str = used.trim()
+    match p {
+        .S3 => {
+            let want: str = effective_region(.S3, configured)
+            u == want || u.is_empty() || (u == "us-east-1" && want == "us-east-1")
+        }
+        .R2 => u == "auto" || u == "us-east-1" || u.is_empty()
+    }
+}
+
+/// Maximum total user-metadata size in bytes.
+pub fn max_metadata_bytes(p: Profile) -> u64 {
+    match p {
+        .S3 => 2048
+        .R2 => 8192
+    }
+}
+
+/// Region reported by GetBucketLocation (`us-east-1` is reported as an empty LocationConstraint).
+pub fn location_constraint(p: Profile, configured: str) -> str {
+    match p {
+        .S3 => {
+            let r: str = effective_region(.S3, configured)
+            if r == "us-east-1" { "" } else { r }
+        }
+        .R2 => "auto"
+    }
+}
+
+/// Presigned URL expiry limits (seconds): both profiles allow 1..=604800.
+pub fn presign_max_expires(p: Profile) -> u64 {
+    604800
+}
+
+/// Error returned for an expired presigned URL: S3 uses AccessDenied, R2 uses 403 ExpiredRequest.
+pub fn expired_presign_error(p: Profile) -> S3Error {
+    match p {
+        .S3 => err_access_denied("Request has expired"),
+        .R2 => S3Error { status: 403, code: "ExpiredRequest", message: "Request has expired" },
+    }
+}
+
+/// Headers whose features R2 documents as not implemented. In the r2 profile these are
+/// rejected with 501 NotImplemented so local behavior matches R2 rather than silently differing.
+pub fn r2_unimplemented_header(lower_name: str) -> bool {
+    if lower_name == "x-amz-acl" { return true }
+    if lower_name.starts_with("x-amz-grant-") { return true }
+    if lower_name == "x-amz-bucket-object-lock-enabled" { return true }
+    if lower_name == "x-amz-expected-bucket-owner" { return true }
+    if lower_name.starts_with("x-amz-object-lock-") { return true }
+    if lower_name == "x-amz-website-redirect-location" { return true }
+    if lower_name == "x-amz-tagging" || lower_name == "x-amz-tagging-directive" { return true }
+    if lower_name.starts_with("x-amz-server-side-encryption") { return true }
+    if lower_name == "x-amz-request-payer" { return true }
+    if lower_name == "x-amz-mfa" { return true }
+    if lower_name == "x-amz-bypass-governance-retention" { return true }
+    if lower_name == "x-amz-source-expected-bucket-owner" { return true }
+    false
+}
+
+/// Headers BloodFS does not implement in any profile (returned as 501 NotImplemented).
+pub fn bloodfs_unimplemented_header(lower_name: str) -> bool {
+    if lower_name.starts_with("x-amz-server-side-encryption") { return true }
+    if lower_name.starts_with("x-amz-object-lock-") || lower_name == "x-amz-bucket-object-lock-enabled" { return true }
+    if lower_name == "x-amz-tagging" || lower_name == "x-amz-tagging-directive" { return true }
+    if lower_name == "x-amz-website-redirect-location" { return true }
+    if lower_name == "x-amz-mfa" || lower_name == "x-amz-bypass-governance-retention" { return true }
+    if lower_name == "x-amz-grant-full-control" || lower_name.starts_with("x-amz-grant-") { return true }
+    false
+}

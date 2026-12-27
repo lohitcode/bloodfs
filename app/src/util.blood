@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Small helpers shared by the BloodFS binary.
+namespace bloodfs
+
+pub fn now_secs() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000
+}
+
+fn hex_char(v: u64) -> str {
+    match v {
+        0 => "0"
+        1 => "1"
+        2 => "2"
+        3 => "3"
+        4 => "4"
+        5 => "5"
+        6 => "6"
+        7 => "7"
+        8 => "8"
+        9 => "9"
+        10 => "a"
+        11 => "b"
+        12 => "c"
+        13 => "d"
+        14 => "e"
+        _ => "f"
+    }
+}
+
+/// 16 lower-case hex characters derived from the request counter and start time.
+@overflow(wrap)
+pub fn make_request_id(counter: u64, now: i64) -> str {
+    let base: u64 = (now.to_u64() * 1_000_003u64) ^ (counter * 0x9E3779B97F4A7C15u64)
+    let mixed: u64 = (base ^ (base >> 33)) * 0xFF51AFD7ED558CCDu64
+    let v: u64 = mixed ^ (mixed >> 33)
+    let out: str = ""
+    loop (i: u64 = 0) {
+        if i >= 16 { break }
+        let shift: u64 = (15 - i) * 4
+        out.push(hex_char((v >> shift) & 0xF))
+        continue(i + 1)
+    }
+    out
+}
+
+pub fn status_reason(status: u16) -> str {
+    match status {
+        200 => "OK"
+        201 => "Created"
+        202 => "Accepted"
+        204 => "No Content"
+        206 => "Partial Content"
+        301 => "Moved Permanently"
+        304 => "Not Modified"
+        307 => "Temporary Redirect"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        409 => "Conflict"
+        411 => "Length Required"
+        412 => "Precondition Failed"
+        413 => "Content Too Large"
+        416 => "Range Not Satisfiable"
+        429 => "Too Many Requests"
+        500 => "Internal Server Error"
+        501 => "Not Implemented"
+        503 => "Service Unavailable"
+        _ => "OK"
+    }
+}
+
+pub fn abs_i64(v: i64) -> i64 {
+    if v < 0 { 0 - v } else { v }
+}
+
+/// True when a comma-separated header value contains `token` (case-insensitive).
+pub fn header_token_contains(value: str, token: str) -> bool {
+    let lower: str = core.ascii_lower(value)
+    let want: str = core.ascii_lower(token)
+    let parts: Vec<str> = lower.split(",")
+    for p in parts {
+        if p.trim() == want { return true }
+    }
+    false
+}
+
+/// Removes one token from a comma-separated header value (e.g. `gzip, aws-chunked` -> `gzip`).
+pub fn strip_header_token(value: str, token: str) -> str {
+    let want: str = core.ascii_lower(token)
+    let out: str = ""
+    let parts: Vec<str> = value.split(",")
+    for p in parts {
+        let t: str = p.trim().clone()
+        if t.is_empty() || core.ascii_lower(t.clone()) == want { continue }
+        if !out.is_empty() { out.push(", ") }
+        out.push(t)
+    }
+    out
+}
+
+pub fn contains_str(items: Vec<str>, needle: str) -> bool {
+    for it in items {
+        if it == needle { return true }
+    }
+    false
+}
+
+/// Replaces control characters that would break a single-line log entry.
+pub fn log_safe(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b == '\n' || b == '\r' || b == '\t' { out.push_byte(' ') } else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}

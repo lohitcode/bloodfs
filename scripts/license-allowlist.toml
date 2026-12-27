@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 BloodFS contributors
+#
+# SPDX license allowlist for code compiled into BloodFS binaries/images and for
+# code adapted into the repository. Anything not covered here (or unknown) is
+# denied until reviewed and recorded in THIRD-PARTY-NOTICES.md.
+#
+# Referenced by CONTRIBUTING.md, docs/RELEASE.md, and .github/workflows/license.yml.
+
+schema = 1
+
+[policy]
+# Permissive licenses approved for shipped code. Identifiers are SPDX 2.x/3.x ids.
+allowed = [
+  "Apache-2.0",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "BSL-1.0",
+  "CC0-1.0",
+  "0BSD",
+  "HPND-sell-variant",
+  "LicenseRef-FDLIBM",
+  "Apache-2.0 WITH LLVM-exception",
+]
+
+# Allowed only for documentation (or with explicit maintainer review).
+conditional = [
+  "MPL-2.0",
+  "CC-BY-4.0",
+]
+
+# Denied outright for shipped code. Prefix entries deny every license in a family.
+denied = [
+  "SSPL-1.0",
+  "BUSL-1.1",
+  "FSL-1.1-ALv2",
+  "FSL-1.1-MIT",
+  "Elastic-2.0",
+  "Commons-Clause",
+  "UNLICENSED",
+]
+denied_prefixes = [
+  "GPL-",
+  "AGPL-",
+  "LGPL-",
+  "SSPL-",
+  "BUSL-",
+  "FSL-",
+  "CC-BY-NC-",
+  "CC-BY-SA-",
+]
+
+# Unknown identifiers fail closed; exceptions require a maintainer-approved entry
+# in THIRD-PARTY-NOTICES.md and an update to this file.
+unknown = "deny"
+
+# Native code / FFI is separately guarded: any `ffi:` block, `allow_ffi: true`, or
+# C sources in the workspace fail .github/workflows/license.yml unless explicitly
+# approved here (kept empty: BloodFS is pure Blood, glibc/libm only).
+ffi_allowlist_file = ""
+
+[notes]
+"LicenseRef-FDLIBM" = "Sun Microsystems permissive notice, see THIRD-PARTY-NOTICES.md"
+"Apache-2.0 WITH LLVM-exception" = "Dragonbox (std/text), see THIRD-PARTY-NOTICES.md"
+"MPL-2.0" = "Conditional: documentation or isolated files only, never shipped in binaries"
+"CC-BY-4.0" = "Conditional: documentation only; not used for code or SKILL.md"
+
+# Curated components compiled into BloodFS via the pinned Blood toolchain (0.0.24).
+# Keep in sync with THIRD-PARTY-NOTICES.md.
+[components.blood]
+license = "MIT"
+copyright = "Copyright (c) 2026 Anomaly"
+source = "https://github.com/anomalyco/blood"
+notice = "THIRD-PARTY-NOTICES.md#blood--mit-license"
+
+[components.unicode]
+license = "Unicode-3.0"
+copyright = "Copyright (c) 1991-2026 Unicode, Inc."
+source = "https://www.unicode.org/license.txt"
+notice = "UNICODE-LICENSE.txt"
+
+[components.fdlibm]
+license = "LicenseRef-FDLIBM"
+copyright = "Copyright (C) 1993 by Sun Microsystems, Inc."
+source = "https://www.netlib.org/fdlibm/"
+notice = "THIRD-PARTY-NOTICES.md#fdlibm--licenseref-fdlibm"
+
+[components.zmij]
+license = "MIT"
+copyright = "Copyright (c) 2025 Victor Zverovich"
+source = "https://github.com/vitaut/zmij"
+notice = "THIRD-PARTY-NOTICES.md#zmij--mit-license"
+
+[components.dragonbox]
+license = "Apache-2.0 WITH LLVM-exception"
+copyright = "Copyright 2020-2025 Junekey Jeon"
+source = "https://github.com/jk-jeon/dragonbox"
+notice = "THIRD-PARTY-NOTICES.md#dragonbox--apache-license-20-with-llvm-exceptions"
+
+[components.zstandard]
+license = "BSD-3-Clause"
+copyright = "Copyright (c) Meta Platforms, Inc. and affiliates."
+source = "https://github.com/facebook/zstd"
+notice = "THIRD-PARTY-NOTICES.md#zstandard--bsd-license"
+
+[components.libdeflate]
+license = "MIT"
+copyright = "Copyright 2016 Eric Biggers; Copyright 2024 Google LLC"
+source = "https://github.com/ebiggers/libdeflate"
+notice = "THIRD-PARTY-NOTICES.md#libdeflate--mit-license"

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace core
+
+test "xml escape and parse round trip" {
+    assert xml_escape("a & b < c > d") == "a &amp; b &lt; c &gt; d"
+    assert xml_escape_attr("a \"b\" & c") == "a &quot;b&quot; &amp; c"
+    let doc: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Object><Key>a&amp;b/&lt;c&gt;.txt</Key></Object><Object><Key>two</Key></Object><Quiet>true</Quiet></Delete>"
+    if xml_parse(doc) is .Some(root) {
+        assert root.name == "Delete"
+        let objects: Vec<XmlNode> = xml_children(root, "Object")
+        assert objects.len() == 2
+        assert xml_child_text(objects[0], "Key") == .Some("a&b/<c>.txt")
+        assert xml_child_text(objects[1], "Key") == .Some("two")
+        assert xml_child_text(root, "Quiet") == .Some("true")
+    } else {
+        assert false
+    }
+}
+
+test "xml parse rejects malformed and handles cdata/empty tags" {
+    assert xml_parse("<a><b></a>") == .None
+    assert xml_parse("not xml") == .None
+    if xml_parse("<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds>3000</MaxAgeSeconds></CORSRule><CORSRule/></CORSConfiguration>") is .Some(root) {
+        let rules: Vec<XmlNode> = xml_children(root, "CORSRule")
+        assert rules.len() == 2
+        assert xml_child_text(rules[0], "AllowedOrigin") == .Some("*")
+        assert xml_child_text(rules[0], "MaxAgeSeconds") == .Some("3000")
+        assert xml_child(rules[1], "AllowedOrigin") == .None
+    } else {
+        assert false
+    }
+}
+
+test "xml parse handles complete multipart upload body" {
+    let body: str = "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Part><ETag>\"abc\"</ETag><PartNumber>1</PartNumber><ChecksumCRC64NVME>s99OXS86NTo=</ChecksumCRC64NVME></Part><Part><ETag>def</ETag><PartNumber>2</PartNumber></Part></CompleteMultipartUpload>"
+    if xml_parse(body) is .Some(root) {
+        let parts: Vec<XmlNode> = xml_children(root, "Part")
+        assert parts.len() == 2
+        assert xml_child_text(parts[0], "PartNumber") == .Some("1")
+        assert xml_child_text(parts[0], "ETag") == .Some("\"abc\"")
+        assert xml_child_text(parts[0], "ChecksumCRC64NVME") == .Some("s99OXS86NTo=")
+        assert xml_child_text(parts[1], "PartNumber") == .Some("2")
+    } else {
+        assert false
+    }
+}

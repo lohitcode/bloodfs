@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// ListObjectsV2 / ListObjects (v1) pagination logic. Pure: callers supply entries sorted
+/// bytewise by key. A cursor is the exclusive lower bound for keys in the next page.
+namespace core
+
+pub struct ListEntry {
+    pub key: str
+    pub size: u64
+    pub etag: str
+    pub last_modified: i64
+    pub storage_class: str
+}
+
+pub struct ListResult {
+    pub contents: Vec<ListEntry>
+    pub common_prefixes: Vec<str>
+    pub is_truncated: bool
+    /// Cursor to hand to the next page (`continuation-token` / `NextMarker`). Empty when done.
+    pub next_cursor: str
+    pub key_count: u64
+}
+
+/// Returns the smallest string greater than every string that starts with `prefix`
+/// (increment the last byte that is not 0xFF; e.g. `"dir/"` -> `"dir0"`).
+/// Returns the prefix unchanged when no successor exists (empty or all 0xFF).
+pub fn prefix_successor(prefix: str) -> str {
+    let bytes: Vec<u8> = std.bytes.of_str(prefix)
+    let found: i64 = loop (k: u64 = bytes.len()) {
+        if k == 0 { break -1 }
+        if bytes[k - 1] < 255 { break (k - 1).to_i64() }
+        continue(k - 1)
+    }
+    if found < 0 { return prefix.clone() }
+    let cut: u64 = found.to_u64()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cut + 1)
+    for i in 0..cut {
+        out.push_byte(bytes[i])
+    }
+    out.push_byte(bytes[cut] + 1)
+    out.to_str() ?? prefix.clone()
+}
+
+pub fn skip_prefix_group(entries: Vec<ListEntry>, from: u64, group_prefix: str) -> u64 {
+    loop (j: u64 = from) {
+        if j >= entries.len() { break j }
+        if !entries[j].key.starts_with(group_prefix) { break j }
+        continue(j + 1)
+    }
+}
+
+/// Pages through `entries` (sorted by key, bytewise) applying prefix, delimiter grouping,
+/// exclusive `cursor` and `max_keys` (already clamped by the caller to 0..=1000).
+pub fn list_objects(entries: Vec<ListEntry>, prefix: str, delimiter: str, cursor: str, max_keys: u64) -> ListResult {
+    let contents: Vec<ListEntry> = []
+    let common_prefixes: Vec<str> = []
+    let n: u64 = entries.len()
+    let count: u64 = 0
+    let is_truncated: bool = false
+    let next_cursor: str = cursor.clone()
+    let use_delim: bool = !delimiter.is_empty()
+    if max_keys == 0 {
+        return ListResult { contents, common_prefixes, is_truncated: false, next_cursor: "", key_count: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let key: str = entries[i].key.clone()
+        if !key.starts_with(prefix) { continue(i + 1) }
+        if !cursor.is_empty() && !(key > cursor) { continue(i + 1) }
+        if count >= max_keys {
+            is_truncated = true
+            break
+        }
+        if use_delim {
+            let rest: str = key[prefix.len()..key.len()].clone()
+            let found: Option<u64> = try { .Some(rest.find(delimiter)?) } catch { _ => .None }
+            if found is .Some(pos) {
+                let cp_end: u64 = prefix.len() + pos + delimiter.len()
+                let cp: str = key[0..cp_end].clone()
+                common_prefixes.push(cp.clone())
+                count += 1
+                next_cursor = prefix_successor(cp.clone())
+                continue(skip_prefix_group(entries, i + 1, cp))
+            }
+        }
+        contents.push(entries[i].clone())
+        count += 1
+        next_cursor = key.clone()
+        continue(i + 1)
+    }
+    ListResult {
+        contents,
+        common_prefixes,
+        is_truncated,
+        next_cursor,
+        key_count: count,
+    }
+}

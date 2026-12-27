@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// AWS Signature Version 4 (S3 variant): canonical request, string to sign, signing key,
+/// header/presigned parameter parsing and verification. Pure: the clock is passed in by callers.
+namespace core
+
+pub const SIGV4_ALGORITHM: str = "AWS4-HMAC-SHA256"
+pub const UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
+
+@derive(std.Eq, std.Show)
+pub struct SigV4Auth {
+    pub access_key: str
+    pub date: str
+    pub region_name: str
+    pub service: str
+    pub signed_headers: Vec<str>
+    pub signature: str
+}
+
+@derive(std.Eq, std.Show)
+pub struct PresignParams {
+    pub access_key: str
+    pub date: str
+    pub region_name: str
+    pub service: str
+    pub amz_date: str
+    pub expires: u64
+    pub signed_headers: Vec<str>
+    pub signature: str
+}
+
+priv fn split_credential(credential: str) -> Option<(str, str, str, str)> {
+    let parts: Vec<str> = credential.split("/")
+    if parts.len() != 5 { return .None }
+    if parts[4] != "aws4_request" { return .None }
+    .Some((parts[0].clone(), parts[1].clone(), parts[2].clone(), parts[3].clone()))
+}
+
+fn split_semicolon(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: Vec<str> = s.split(";")
+    for p in parts {
+        if !p.is_empty() { out.push(ascii_lower(p.trim())) }
+    }
+    out
+}
+
+/// Parses `Authorization: AWS4-HMAC-SHA256 Credential=AK/date/region_name/s3/aws4_request, SignedHeaders=..., Signature=...`.
+pub fn parse_authorization(value: str) -> Option<SigV4Auth> {
+    let v: str = value.trim()
+    if !v.starts_with(SIGV4_ALGORITHM) { return .None }
+    let rest: str = v[SIGV4_ALGORITHM.len..].trim()
+    let parts: Vec<str> = rest.split(",")
+    let credential: str = ""
+    let signed_raw: str = ""
+    let signature: str = ""
+    for p in parts {
+        let item: str = p.trim()
+        if item.starts_with("Credential=") {
+            credential.push(item[11..].trim())
+        } else if item.starts_with("SignedHeaders=") {
+            signed_raw.push(item[14..].trim())
+        } else if item.starts_with("Signature=") {
+            signature.push(item[10..].trim())
+        }
+    }
+    if credential.is_empty() || signed_raw.is_empty() || signature.len() != 64 { return .None }
+    if split_credential(credential) is .Some(creds) {
+        let (ak, date, region_name, service) = creds
+        return .Some(SigV4Auth {
+            access_key: ak,
+            date,
+            region_name,
+            service,
+            signed_headers: split_semicolon(signed_raw),
+            signature: ascii_lower(signature),
+        })
+    }
+    .None
+}
+
+/// Extracts presigned-URL parameters (`X-Amz-*` query parameters) from a raw query string.
+pub fn parse_presign_query(query: str) -> Option<PresignParams> {
+    let alg: Option<str> = query_get(query, "X-Amz-Algorithm")
+    let cred: Option<str> = query_get(query, "X-Amz-Credential")
+    let amz_date: Option<str> = query_get(query, "X-Amz-Date")
+    let expires: Option<str> = query_get(query, "X-Amz-Expires")
+    let signed: Option<str> = query_get(query, "X-Amz-SignedHeaders")
+    let sig: Option<str> = query_get(query, "X-Amz-Signature")
+    if alg is .Some(a) && cred is .Some(c) && amz_date is .Some(d) && expires is .Some(e) && signed is .Some(s) && sig is .Some(g) {
+        if a == SIGV4_ALGORITHM {
+            let secs: u64 = std.num.parse_u64(e) ?? 0
+            if secs == 0 || secs > 604800 { return .None }
+            if split_credential(c) is .Some(creds) {
+                let (ak, date, region_name, service) = creds
+                if date.len() != 8 { return .None }
+                return .Some(PresignParams {
+                    access_key: ak,
+                    date,
+                    region_name,
+                    service,
+                    amz_date: d.clone(),
+                    expires: secs,
+                    signed_headers: split_semicolon(s),
+                    signature: ascii_lower(g),
+                })
+            }
+        }
+    }
+    .None
+}
+
+/// Canonical query string: raw `name=value` pairs sorted by (name, value); empty values keep `=`.
+/// `X-Amz-Signature` is dropped when `exclude_signature` is true (presigned URLs).
+pub fn canonical_query_string(raw_query: str, exclude_signature: bool) -> str {
+    let pairs: Vec<(str, str)> = []
+    if raw_query.is_empty() { return "" }
+    let items: Vec<str> = raw_query.split("&")
+    for item in items {
+        if item.is_empty() { continue }
+        let eq: Option<u64> = try { .Some(item.find("=")?) } catch { _ => .None }
+        if eq is .Some(at) {
+            let name: str = item[0..at].clone()
+            let value: str = item[at + 1..item.len].clone()
+            if exclude_signature && name == "X-Amz-Signature" { continue }
+            pairs.push((name, value))
+        } else {
+            if exclude_signature && item == "X-Amz-Signature" { continue }
+            pairs.push((item.clone(), "".clone()))
+        }
+    }
+    pairs.sort()
+    let out: str = ""
+    for i in 0..pairs.len() {
+        if i > 0 { out.push("&") }
+        let (name, value) = pairs[i]
+        out.push(name)
+        out.push("=")
+        out.push(value)
+    }
+    out
+}
+
+/// Canonical headers block for the listed (already lower-case, sorted) signed header names.
+/// Each line is `name:value\n`; missing headers sign as empty values. Duplicates join with `,`.
+pub fn canonical_headers(headers: Vec<Header>, signed_headers: Vec<str>) -> str {
+    let out: str = ""
+    for name in signed_headers {
+        out.push(name)
+        out.push(":")
+        out.push(header_join_values(headers, name))
+        out.push("\n")
+    }
+    out
+}
+
+pub fn signed_headers_join(signed_headers: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0..signed_headers.len() {
+        if i > 0 { out.push(";") }
+        out.push(signed_headers[i])
+    }
+    out
+}
+
+/// Full canonical request. `canonical_uri` is the raw path exactly as sent (S3 does not normalize).
+pub fn canonical_request(method: str, canonical_uri: str, canonical_query: str, headers: Vec<Header>, signed_headers: Vec<str>, payload_hash: str) -> str {
+    let out: str = ""
+    out.push(method)
+    out.push("\n")
+    out.push(canonical_uri)
+    out.push("\n")
+    out.push(canonical_query)
+    out.push("\n")
+    out.push(canonical_headers(headers, signed_headers))
+    out.push("\n")
+    out.push(signed_headers_join(signed_headers))
+    out.push("\n")
+    out.push(payload_hash)
+    out
+}
+
+pub fn credential_scope(date: str, region_name: str, service: str) -> str {
+    "$date/$region_name/$service/aws4_request"
+}
+
+pub fn string_to_sign(amz_date: str, scope: str, canonical: str) -> str {
+    "$SIGV4_ALGORITHM\n$amz_date\n$scope\n${sha256_hex(std.bytes.of_str(canonical))}"
+}
+
+pub fn signing_key(secret_key: str, date: str, region_name: str, service: str) -> [u8; 32] {
+    let k0: str = "AWS4$secret_key"
+    let k_date: [u8; 32] = hmac_sha256(std.bytes.of_str(k0), std.bytes.of_str(date))
+    let k_region: [u8; 32] = hmac_sha256(k_date, std.bytes.of_str(region_name))
+    let k_service: [u8; 32] = hmac_sha256(k_region, std.bytes.of_str(service))
+    hmac_sha256(k_service, std.bytes.of_str("aws4_request"))
+}
+
+/// Hex signature for a prepared string-to-sign.
+pub fn signature_hex(secret_key: str, date: str, region_name: str, service: str, sts: str) -> str {
+    let key: [u8; 32] = signing_key(secret_key, date, region_name, service)
+    hmac_sha256_hex(key, std.bytes.of_str(sts))
+}
+
+/// Computes the expected header-auth signature for a request.
+pub fn expected_signature(secret_key: str, auth: SigV4Auth, method: str, canonical_uri: str, canonical_query: str, headers: Vec<Header>, amz_date: str, payload_hash: str) -> str {
+    let creq: str = canonical_request(method, canonical_uri, canonical_query, headers, auth.signed_headers, payload_hash)
+    let scope: str = credential_scope(auth.date, auth.region_name, auth.service)
+    let sts: str = string_to_sign(amz_date, scope, creq)
+    signature_hex(secret_key, auth.date, auth.region_name, auth.service, sts)
+}
+
+/// Computes the expected presigned signature for a request (`X-Amz-Signature` excluded from the query).
+pub fn expected_presign_signature(secret_key: str, p: PresignParams, method: str, canonical_uri: str, raw_query: str, headers: Vec<Header>) -> str {
+    let cquery: str = canonical_query_string(raw_query, true)
+    let creq: str = canonical_request(method, canonical_uri, cquery, headers, p.signed_headers, UNSIGNED_PAYLOAD)
+    let scope: str = credential_scope(p.date, p.region_name, p.service)
+    let sts: str = string_to_sign(p.amz_date, scope, creq)
+    signature_hex(secret_key, p.date, p.region_name, p.service, sts)
+}
+
+pub fn signatures_match(expected_hex: str, provided_hex: str) -> bool {
+    let a: Vec<u8> = std.bytes.of_str(ascii_lower(expected_hex))
+    let b: Vec<u8> = std.bytes.of_str(ascii_lower(provided_hex))
+    constant_time_eq(a.view_of(), b.view_of())
+}

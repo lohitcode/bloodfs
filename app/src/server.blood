@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// S3 data-plane service layer: locks the shared server state, dispatches one request, records
+/// the log entry, then writes the HTTP response and the request log line.
+namespace bloodfs
+
+pub struct Handled {
+    pub resp: Resp
+    pub reqId: str
+    pub entry: LogEntry
+    pub isHead: bool
+}
+
+pub fn init_buckets(mut st: ServerState, cfg: Config, now: i64) needs { std.sys.Fs } {
+    for b in cfg.buckets {
+        if core.valid_bucket_name(b.clone()) && !store.bucket_exists(st.store, b.clone()) {
+            let _ = store.create_bucket(mut st.store, b.clone(), now)
+        }
+    }
+}
+
+fn extract_error_code(resp: Resp) -> str {
+    if resp.status < 400 || resp.body.len() == 0 { return "".clone() }
+    let text: str = try { std.bytes.to_str(resp.body.view_of())? } catch { _ => return "".clone() }
+    if core.xml_parse(text.trim()) is .Some(root) {
+        if root.name == "Error" {
+            return core.xml_child_text(root, "Code") ?? "".clone()
+        }
+    }
+    "".clone()
+}
+
+pub fn stdout_line(line: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(line))?; true } catch { _ => false }
+}
+
+fn text_log_line(entry: LogEntry) -> str {
+    let out: str = "${entry.time} ${entry.method} ${entry.path} ${entry.status} ${entry.bytesSent}B ${entry.durationMs}ms id=${entry.requestId}"
+    if !entry.errorCode.is_empty() { out.push(" error=${entry.errorCode}") }
+    out.push("\n")
+    out
+}
+
+/// Handles one request while the state mutex is held. Never fails: all errors become responses.
+pub fn handle_locked(cfg: Config, mut st: ServerState, method: str, target: str, header_block: str, body: [u8]) -> Handled needs { std.sys.Fs, std.sys.Clock } {
+    let now: i64 = now_secs()
+    st.requests += 1
+    let req_id: str = make_request_id(st.requests, st.startedAt)
+    let req: Req = parse_request(method.clone(), target.clone(), header_block.clone(), body)
+    let started: i64 = std.time.wall_ns()
+    let resp: Resp = dispatch(cfg.clone(), mut st, req, req_id.clone(), now)
+    let ended: i64 = std.time.wall_ns()
+    let dur_ms: u64 = if ended > started { ((ended - started) / 1_000_000).to_u64() } else { 0 }
+    let err_code: str = extract_error_code(resp)
+    let entry: LogEntry = LogEntry {
+        seq: st.logNextSeq,
+        time: core.iso8601(now),
+        requestId: req_id.clone(),
+        method: req.method.clone(),
+        path: log_safe(req.raw_path.clone()),
+        status: resp.status,
+        bytesSent: resp.body.len(),
+        durationMs: dur_ms,
+        errorCode: err_code,
+    }
+    st.logNextSeq += 1
+    st.bytesIn += req.body.len()
+    st.bytesOut += resp.body.len()
+    push_log(mut st, entry.clone())
+    Handled { resp, reqId: req_id, entry, isHead: req.method == "HEAD" }
+}
+
+/// Capability-carrying handler layer provided at the program root (see platform/src/server.blood).
+layer S3Handler(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>): platform.Handler needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    fn check_head(method: str, target: str, header_block: str) -> bool {
+        true
+    }
+
+    fn handle(method: str, target: str, header_block: str, body: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let handled: Handled = std.sync.Shared.with_mutex<ServerState, Handled>(shared_box, { mut st => handle_locked(cfg.clone(), mut st, method.clone(), target.clone(), header_block.clone(), body) })
+        let line: str = if cfg.log_format == "json" {
+            "${std.json.encode(handled.entry)}\n"
+        } else {
+            text_log_line(handled.entry.clone())
+        }
+        stdout_line(line)
+        write_response(mut tx, handled.resp, date, close, handled.isHead, handled.reqId)
+    }
+}
+
+fn empty_handled() -> Handled {
+    Handled {
+        resp: resp_empty(500),
+        reqId: "0000000000000000".clone(),
+        entry: LogEntry { seq: 0, time: "".clone(), requestId: "".clone(), method: "".clone(), path: "".clone(), status: 500, bytesSent: 0, durationMs: 0, errorCode: "InternalError".clone() },
+        isHead: false,
+    }
+}

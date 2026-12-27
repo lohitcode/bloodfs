@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Header list helpers. Header names are stored lower-case; values are kept as received
+/// (HTTP OWS trimming happens at parse time).
+namespace core
+
+@derive(std.Eq, std.Show)
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub fn header_get(headers: Vec<Header>, lower_name: str) -> Option<str> {
+    for h in headers {
+        if h.name == lower_name { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+pub fn header_has(headers: Vec<Header>, lower_name: str) -> bool {
+    for h in headers {
+        if h.name == lower_name { return true }
+    }
+    false
+}
+
+pub fn header_set(mut headers: Vec<Header>, lower_name: str, value: str) {
+    for h in mut headers {
+        if h.name == lower_name {
+            h.value = value.clone()
+            return ()
+        }
+    }
+    headers.push(Header { name: lower_name.clone(), value: value.clone() })
+}
+
+/// Trims leading/trailing OWS (space, tab) and collapses internal whitespace runs to one space.
+pub fn normalize_header_value(s: str) -> str {
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
+    let started: bool = false
+    let pending_space: bool = false
+    for b in bytes {
+        if b == ' ' || b == '\t' {
+            if started { pending_space = true }
+        } else {
+            if pending_space { out.push_byte(' '); pending_space = false }
+            out.push_byte(b)
+            started = true
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Joins all values for a header name with commas after normalization (SigV4 duplicate rule).
+pub fn header_join_values(headers: Vec<Header>, lower_name: str) -> str {
+    let out: str = ""
+    let first: bool = true
+    for h in headers {
+        if h.name == lower_name {
+            if !first { out.push(",") }
+            out.push(normalize_header_value(h.value))
+            first = false
+        }
+    }
+    out
+}

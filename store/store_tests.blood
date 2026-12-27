@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace store
+
+priv fn sample_meta(bucket: str, key: str, etag: str, size: u64) -> core.ObjectMeta {
+    core.ObjectMeta {
+        bucket: bucket.clone(), key: key.clone(), size, etag: etag.clone(), content_type: "text/plain", last_modified: 100,
+        headers: [], user_meta: [], checksums: [], checksum_type: "", storage_class: "STANDARD",
+        part_count: 0, part_sizes: [], part_checksums: [],
+    }
+}
+
+test "memory store: buckets, objects, listing" {
+    provide { std.sys.MemFs } {
+        let s: Store = memory()
+        assert create_bucket(mut s, "app", 10)
+        assert !create_bucket(mut s, "app", 11)
+        assert bucket_exists(s, "app")
+        assert put_object(mut s, "app", sample_meta("app", "dir/b.txt", "e2", 2), std.bytes.of_str("bb"))
+        assert put_object(mut s, "app", sample_meta("app", "a.txt", "e1", 1), std.bytes.of_str("a"))
+        assert bucket_object_count(s, "app") == 2
+        let entries: Vec<core.ListEntry> = list_entries(s, "app", "")
+        assert entries.len() == 2 && entries[0].key == "a.txt" && entries[1].key == "dir/b.txt"
+        assert list_entries(s, "app", "dir/").len() == 1
+        if read_object_bytes(s, "app", "dir/b.txt") is .Some(bytes) {
+            assert (std.bytes.to_str(bytes.view_of()) ?? "") == "bb"
+        } else { assert false }
+        assert delete_bucket(mut s, "app") == 2
+        assert delete_object(mut s, "app", "a.txt")
+        assert !delete_object(mut s, "app", "missing")
+        assert delete_object(mut s, "app", "dir/b.txt")
+        assert delete_bucket(mut s, "app") == 0
+        assert delete_bucket(mut s, "app") == 1
+    }
+}
+
+test "disk store: atomic persist and reopen" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/data")
+        assert create_bucket(mut s, "app", 10)
+        assert put_object(mut s, "app", sample_meta("app", "k/one.txt", "e1", 5), std.bytes.of_str("hello"))
+        assert set_bucket_cors(mut s, "app", [core.CorsRule { id: "", allowed_origins: ["*"], allowed_methods: ["GET"], allowed_headers: [], expose_headers: [], max_age_seconds: 3000 }])
+        let s2: Store = open("/data")
+        assert bucket_exists(s2, "app")
+        if get_object(s2, "app", "k/one.txt") is .Some(o) {
+            assert o.size == 5 && o.etag == "e1" && o.bucket == "app"
+        } else { assert false }
+        if read_object_bytes(s2, "app", "k/one.txt") is .Some(bytes) {
+            assert (std.bytes.to_str(bytes.view_of()) ?? "") == "hello"
+        } else { assert false }
+        assert get_bucket_cors(s2, "app") is .Some(r) && r.len() == 1
+        // Payload bytes are plain files under objects/<bucket>/<h2>/<h2>/<sha256(key)>.
+        let slot: str = blob_slot_object("app", "k/one.txt")
+        assert slot.starts_with("objects/app/") && slot.len() == "objects/app/".len + 2 + 1 + 2 + 1 + 64
+        assert std.sys.Fs.exists("/data/format.json") ?? false
+        assert std.sys.Fs.exists("/data/index.json") ?? false
+        assert std.sys.Fs.exists("/data/$slot") ?? false
+    }
+}
+
+test "multipart parts: replace, list, drop" {
+    provide { std.sys.MemFs } {
+        let s: Store = open("/data2")
+        assert create_bucket(mut s, "app", 10)
+        let up: core.UploadMeta = core.UploadMeta {
+            upload_id: "u1", bucket: "app", key: "big.bin", initiated: 10, content_type: "application/octet-stream",
+            headers: [], user_meta: [], checksum_algorithm: "CRC64NVME", checksum_type: "", storage_class: "STANDARD", parts: [],
+        }
+        assert create_upload(mut s, up)
+        let p2: core.PartMeta = core.PartMeta { part_number: 2, size: 3, etag: "e2", last_modified: 11, checksums: [] }
+        let p1: core.PartMeta = core.PartMeta { part_number: 1, size: 3, etag: "e1", last_modified: 12, checksums: [] }
+        assert put_part(mut s, "app", "u1", p2, std.bytes.of_str("two"))
+        assert put_part(mut s, "app", "u1", p1, std.bytes.of_str("one"))
+        // Replace part 1.
+        let p1b: core.PartMeta = core.PartMeta { part_number: 1, size: 4, etag: "e1b", last_modified: 13, checksums: [] }
+        assert put_part(mut s, "app", "u1", p1b, std.bytes.of_str("one!"))
+        if get_upload(s, "app", "u1") is .Some(u) {
+            assert u.parts.len() == 2 && u.parts[0].part_number == 1 && u.parts[0].etag == "e1b" && u.parts[1].part_number == 2
+        } else { assert false }
+        if read_part_bytes(s, "app", "u1", 1) is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "one!"
+        } else { assert false }
+        // Reopen keeps uploads and parts.
+        let s2: Store = open("/data2")
+        if get_upload(s2, "app", "u1") is .Some(u) {
+            assert u.parts.len() == 2
+        } else { assert false }
+        assert !put_part(mut s2, "app", "nope", p1, std.bytes.of_str("x"))
+        assert drop_upload(mut s2, "app", "u1")
+        assert get_upload(s2, "app", "u1") == .None
+        assert !drop_upload(mut s2, "app", "u1")
+    }
+}

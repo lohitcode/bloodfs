@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Raw HTTP request parsing for the S3 data plane: header list, raw target, path-style and
+/// `<bucket>.localhost` virtual-hosted addressing, percent-decoded keys and aws-chunked bodies.
+namespace bloodfs
+
+pub struct Req {
+    pub method: str
+    pub target: str
+    pub raw_path: str
+    pub raw_query: str
+    pub path: str
+    pub headers: Vec<core.Header>
+    pub body: Vec<u8>
+    pub trailers: Vec<core.Header>
+    /// Content-Encoding with the `aws-chunked` token removed (stored as object metadata).
+    pub content_encoding: str
+    pub was_chunked: bool
+    pub decode_ok: bool
+    pub bucket: str
+    pub key: str
+    pub virtual_host: bool
+}
+
+pub fn copy_slice(src: [u8]) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len)
+    b.push_bytes(src)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn parse_header_lines(block: str) -> Vec<core.Header> {
+    let out: Vec<core.Header> = []
+    let lines: Vec<str> = block.split("\n")
+    for raw_line in lines {
+        let line: str = raw_line.trim().clone()
+        if !line.is_empty() {
+            let colon: Option<u64> = try { .Some(line.find(":")?) } catch { _ => .None }
+            if colon is .Some(at) {
+                let name: str = core.ascii_lower(line[0..at].trim())
+                let value: str = line[at + 1..line.len].trim().clone()
+                out.push(core.Header { name, value })
+            }
+        }
+    }
+    out
+}
+
+/// Lower-cased host without port and trailing dot.
+pub fn clean_host(value: str) -> str {
+    let v: str = core.ascii_lower(value.trim())
+    let out: str = v.clone()
+    if !v.starts_with("[") {
+        let colon: Option<u64> = try { .Some(v.find(":")?) } catch { _ => .None }
+        if colon is .Some(at) { out = v[0..at].clone() }
+    }
+    if out.ends_with(".") && out.len() > 0 { out = out[0..out.len - 1].clone() }
+    out
+}
+
+pub fn parse_request(method: str, target: str, header_block: str, raw_body: [u8]) -> Req {
+    let headers: Vec<core.Header> = parse_header_lines(header_block)
+    let (raw_path, raw_query) = core.split_target(target)
+    let decoded: str = core.percent_decode(raw_path)
+    let host: str = clean_host(core.header_get(headers, "host") ?? "")
+    let virtual_host: bool = host.ends_with(".localhost") && host.len() > 10
+    let bucket: str = ""
+    let key: str = ""
+    if virtual_host {
+        bucket = host[0..host.len - 10].clone()
+        if decoded.starts_with("/") {
+            key = decoded[1..decoded.len].clone()
+        } else {
+            key = decoded.clone()
+        }
+    } else if decoded == "/" || decoded.is_empty() || decoded == "*" {
+        // Service-level request (ListBuckets) or OPTIONS *.
+    } else {
+        let rest: str = if decoded.starts_with("/") { decoded[1..decoded.len].clone() } else { decoded.clone() }
+        let slash: Option<u64> = try { .Some(rest.find("/")?) } catch { _ => .None }
+        if slash is .Some(at) {
+            bucket = rest[0..at].clone()
+            key = rest[at + 1..rest.len].clone()
+        } else {
+            bucket = rest.clone()
+        }
+    }
+    let ce_raw: str = core.header_get(headers, "content-encoding") ?? ""
+    let content_encoding: str = strip_header_token(ce_raw, "aws-chunked")
+    let was_chunked: bool = header_token_contains(ce_raw, "aws-chunked")
+    let body: Vec<u8> = copy_slice(raw_body)
+    let trailers: Vec<core.Header> = []
+    let decode_ok: bool = true
+    if was_chunked {
+        let res: ChunkedResult = decode_aws_chunked(raw_body)
+        body = res.body
+        trailers = res.trailers
+        decode_ok = res.ok
+    }
+    if decode_ok {
+        if core.header_get(headers, "x-amz-decoded-content-length") is .Some(v) {
+            let want: u64 = try { std.num.parse_u64(v.trim())? } catch { _ => 0 }
+            if want != body.len() { decode_ok = false }
+        }
+    }
+    Req {
+        method: method.clone(),
+        target: target.clone(),
+        raw_path,
+        raw_query,
+        path: decoded,
+        headers,
+        body,
+        trailers,
+        content_encoding,
+        was_chunked,
+        decode_ok,
+        bucket,
+        key,
+        virtual_host,
+    }
+}

@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// ETag derivation and multipart object assembly rules.
+namespace core
+
+/// Multipart ETag: `md5(concat(raw 16-byte MD5 of each part))-<partCount>`.
+pub fn multipart_etag(part_md5_hex: Vec<str>) -> str {
+    let cat: std.bytes.Bytes = std.bytes.Bytes.with_capacity(part_md5_hex.len() * 16)
+    for h in part_md5_hex {
+        let raw: Vec<u8> = try { std.enc.hex_decode_vec(h)? } catch { _ => [] }
+        if raw.len() == 16 { cat.push_bytes(raw.view_of()) }
+    }
+    let digest: [u8; 16] = std.crypto.md5(cat.view_of())
+    "${std.enc.hex_str(digest)}-${part_md5_hex.len()}"
+}
+
+/// Minimum part size for non-final multipart parts (both s3 and r2 profiles): 5 MiB.
+pub const MIN_PART_SIZE: u64 = 5 * 1024 * 1024
+/// Maximum part number (10,000 parts).
+pub const MAX_PART_NUMBER: u64 = 10000
+/// Maximum single-PUT size: 5 GiB.
+pub const MAX_SINGLE_PUT: u64 = 5 * 1024 * 1024 * 1024
+/// Maximum object key length in bytes.
+pub const MAX_KEY_BYTES: u64 = 1024
+/// Maximum list page size.
+pub const MAX_LIST_KEYS: u64 = 1000

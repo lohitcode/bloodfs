@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Object-level S3 operations: PutObject, GetObject/HeadObject, DeleteObject, DeleteObjects, CopyObject.
+namespace bloodfs
+
+fn build_object_meta(req: Req, bucket: str, key: str, body: [u8], now: i64, content_type: str, headers: Vec<core.Pair>, user_meta: Vec<core.Pair>, checksums: Vec<core.Pair>, checksum_type: str, storage_class: str) -> core.ObjectMeta {
+    core.ObjectMeta {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        size: body.len(),
+        etag: core.md5_hex(body),
+        content_type: content_type.clone(),
+        last_modified: now,
+        headers: headers.clone(),
+        user_meta: user_meta.clone(),
+        checksums: checksums.clone(),
+        checksum_type: checksum_type.clone(),
+        storage_class: storage_class.clone(),
+        part_count: 0,
+        part_sizes: [],
+        part_checksums: [],
+    }
+}
+
+/// Validates Content-MD5 and flexible checksums for a payload upload.
+/// Returns (alg, value, error): alg/value describe the verified flexible checksum (or "").
+fn validate_payload_checks(req: Req) -> (str, str, Option<core.S3Error>) {
+    if verify_content_md5(req) is .Some(e) { return ("".clone(), "".clone(), .Some(e)) }
+    let cs: ChecksumInfo = extract_checksum(req)
+    if cs.error is .Some(e) { return ("".clone(), "".clone(), .Some(e)) }
+    if verify_checksum(cs.alg.clone(), cs.value.clone(), req.body.view_of()) is .Some(e) {
+        return ("".clone(), "".clone(), .Some(e))
+    }
+    (cs.alg, cs.value, .None)
+}
+
+pub fn op_put_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    if !core.valid_key(req.key.clone(), core.MAX_KEY_BYTES) {
+        return err_resp(core.err_key_too_long(), req)
+    }
+    if req.body.len() > core.MAX_SINGLE_PUT {
+        return err_resp(core.err_entity_too_large(), req)
+    }
+    let (cs_alg, cs_value, cs_err) = validate_payload_checks(req)
+    if cs_err is .Some(e) {
+        return err_resp(e, req)
+    }
+    let user_meta: Vec<core.Pair> = collect_user_meta(req)
+    if user_meta_size(user_meta.clone()) > core.max_metadata_bytes(cfg.profile) {
+        return err_resp(core.err_metadata_too_large(), req)
+    }
+    // Atomic conditional write (single-threaded server: check-and-commit is serialized).
+    let existing: Option<core.ObjectMeta> = store.get_object(st.store, req.bucket.clone(), req.key.clone())
+    let exists: bool = existing is .Some(_)
+    let etag_cur: str = ""
+    let lm_cur: i64 = 0
+    if existing is .Some(o) {
+        etag_cur = o.etag.clone()
+        lm_cur = o.last_modified
+    }
+    if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
+        return err_resp(core.err_precondition_failed(), req)
+    }
+    let checksums: Vec<core.Pair> = []
+    let checksum_type: str = ""
+    if !cs_alg.is_empty() {
+        checksums.push(core.Pair { name: cs_alg.clone(), value: cs_value.clone() })
+        checksum_type = "FULL_OBJECT".clone()
+    }
+    let meta: core.ObjectMeta = build_object_meta(req, req.bucket.clone(), req.key.clone(), req.body.view_of(), now, request_content_type(req), collect_system_headers(req), user_meta, checksums, checksum_type, request_storage_class(req))
+    let etag: str = meta.etag.clone()
+    if !store.put_object(mut st.store, req.bucket.clone(), meta, req.body.clone()) {
+        return err_resp(core.err_internal(), req)
+    }
+    let r: Resp = resp_empty(200)
+    r.headers.push(hdr("ETag", core.quote_etag(etag)))
+    if !cs_alg.is_empty() {
+        for h in checksum_value_headers(cs_alg.clone(), cs_value.clone(), "", false) {
+            r.headers.push(h.clone())
+        }
+    }
+    r
+}
+
+fn object_headers_for_get(mut r: Resp, meta: core.ObjectMeta, include_meta: bool) {
+    r.headers.push(hdr("Content-Type", meta.content_type.clone()))
+    r.headers.push(hdr("ETag", core.quote_etag(meta.etag.clone())))
+    r.headers.push(hdr("Last-Modified", core.http_date(meta.last_modified)))
+    r.headers.push(hdr("Accept-Ranges", "bytes"))
+    for p in meta.headers {
+        set_resp_header(mut r, p.name.clone(), p.value.clone())
+    }
+    if include_meta {
+        for p in meta.user_meta {
+            r.headers.push(hdr("x-amz-meta-${p.name}", p.value.clone()))
+        }
+    }
+}
+
+fn apply_response_overrides(mut r: Resp, req: Req) {
+    let overrides: Vec<(str, str)> = [
+        ("response-content-type", "Content-Type"),
+        ("response-content-language", "Content-Language"),
+        ("response-expires", "Expires"),
+        ("response-cache-control", "Cache-Control"),
+        ("response-content-disposition", "Content-Disposition"),
+        ("response-content-encoding", "Content-Encoding"),
+    ]
+    for kv in overrides {
+        let (param, header_name) = kv
+        if core.query_get(req.raw_query, param) is .Some(v) {
+            set_resp_header(mut r, header_name.clone(), v.clone())
+        }
+    }
+}
+
+fn part_checksum_of(meta: core.ObjectMeta, part_number: u64) -> (str, str) {
+    let (alg, _val) = first_checksum(meta.clone())
+    for pc in meta.part_checksums {
+        if pc.part_number == part_number && pc.alg == alg {
+            return (pc.alg.clone(), pc.value.clone())
+        }
+    }
+    ("".clone(), "".clone())
+}
+
+pub fn op_get_object(st: ServerState, cfg: Config, req: Req) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let .Some(meta) = store.get_object(st.store, req.bucket.clone(), req.key.clone()) else {
+        return err_resp(core.err_no_such_key(), req)
+    }
+    let outcome: core.ConditionOutcome = core.evaluate_read_conditions(meta.etag.clone(), meta.last_modified, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since"))
+    if outcome is .PreconditionFailed {
+        return err_resp(core.err_precondition_failed(), req)
+    }
+    if outcome is .NotModified {
+        let r: Resp = resp_empty(304)
+        r.headers.push(hdr("ETag", core.quote_etag(meta.etag.clone())))
+        r.headers.push(hdr("Last-Modified", core.http_date(meta.last_modified)))
+        return r
+    }
+    let .Some(data) = store.read_object_bytes(st.store, req.bucket.clone(), req.key.clone()) else {
+        return err_resp(core.err_internal(), req)
+    }
+    let size: u64 = data.len()
+
+    // Multipart partNumber GET: 206 with the part's byte range and part checksum.
+    if core.query_get(req.raw_query, "partNumber") is .Some(pn_raw) {
+        let n: u64 = try { std.num.parse_u64(pn_raw.trim())? } catch { _ => return err_resp(core.err_invalid_argument("Invalid partNumber"), req) }
+        if meta.part_count == 0 || n < 1 || n > meta.part_sizes.len() || n > meta.part_count {
+            return err_resp(core.err_invalid_argument("Part number must be between 1 and the number of parts"), req)
+        }
+        let start: u64 = 0
+        for i in 0..(n - 1) {
+            start += meta.part_sizes[i]
+        }
+        let plen: u64 = meta.part_sizes[n - 1]
+        let end: u64 = start + plen - 1
+        let r: Resp = Resp { status: 206, headers: [], body: [] }
+        object_headers_for_get(mut r, meta.clone(), true)
+        r.headers.push(hdr("Content-Range", "bytes $start-$end/$size"))
+        r.headers.push(hdr("x-amz-mp-parts-count", "${meta.part_count}"))
+        if checksum_mode_enabled(req) {
+            let (palg, pval) = part_checksum_of(meta.clone(), n)
+            for h in checksum_value_headers(palg, pval, "".clone(), false) {
+                r.headers.push(h.clone())
+            }
+        }
+        apply_response_overrides(mut r, req)
+        r.body = copy_slice(data.view_of()[start..start + plen])
+        return r
+    }
+
+    // Range handling.
+    let range_start: u64 = 0
+    let range_len: u64 = size
+    let partial: bool = false
+    let status: u16 = 200
+    if core.header_get(req.headers, "range") is .Some(rv) {
+        match core.parse_range(rv.clone(), size) {
+            .Partial { start, end } => {
+                range_start = start
+                range_len = end - start + 1
+                partial = true
+                status = 206
+            }
+            .Unsatisfiable => {
+                let r: Resp = err_resp(core.err_invalid_range(), req)
+                r.headers.push(hdr("Content-Range", "bytes */$size"))
+                return r
+            }
+            .Full => ()
+        }
+    }
+    let r: Resp = Resp { status, headers: [], body: [] }
+    object_headers_for_get(mut r, meta.clone(), true)
+    if meta.part_count > 0 {
+        r.headers.push(hdr("x-amz-mp-parts-count", "${meta.part_count}"))
+    }
+    if partial {
+        r.headers.push(hdr("Content-Range", "bytes $range_start-${range_start + range_len - 1}/$size"))
+    }
+    apply_response_overrides(mut r, req)
+    if !partial && checksum_mode_enabled(req) {
+        let (alg, val) = first_checksum(meta.clone())
+        for h in checksum_value_headers(alg, val, meta.checksum_type.clone(), true) {
+            r.headers.push(h.clone())
+        }
+    }
+    if range_len > 0 {
+        let start_idx: u64 = range_start
+        let end_idx: u64 = range_start + range_len
+        r.body = copy_slice(data.view_of()[start_idx..end_idx])
+    }
+    r
+}
+
+pub fn op_delete_object(mut st: ServerState, req: Req) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    if opt_header(req, "if-match") is .Some(v) {
+        if store.get_object(st.store, req.bucket.clone(), req.key.clone()) is .Some(o) {
+            if !core.etag_list_matches(v, o.etag.clone(), true) {
+                return err_resp(core.err_precondition_failed(), req)
+            }
+        } else {
+            return err_resp(core.err_no_such_key(), req)
+        }
+    }
+    let _ = store.delete_object(mut st.store, req.bucket.clone(), req.key.clone())
+    resp_empty(204)
+}
+
+fn append_delete_result(root: core.XmlNode, quiet: bool) -> (str, str) {
+    let deleted: str = ""
+    let errors: str = ""
+    for obj in core.xml_children(root, "Object") {
+        let key: str = core.xml_child_text(obj, "Key") ?? ""
+        if key.is_empty() {
+            errors.push("<Error><Key></Key><Code>InvalidArgument</Code><Message>Key is required</Message></Error>")
+        } else {
+            if !quiet {
+                deleted.push("<Deleted><Key>${core.xml_escape(key)}</Key></Deleted>")
+            }
+        }
+    }
+    (deleted, errors)
+}
+
+pub fn op_delete_objects(mut st: ServerState, req: Req) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    // S3 requires a Content-MD5 or an x-amz-checksum-* header/trailer on DeleteObjects
+    // (SDKs attach one automatically; the s3-tests contract covers this).
+    let has_md5: bool = core.header_get(req.headers, "content-md5") is .Some(_)
+    let cs: ChecksumInfo = extract_checksum(req)
+    if !has_md5 && cs.alg.is_empty() {
+        return err_resp(core.err_invalid_request("Content-MD5 OR x-amz-checksum-* header is required for DeleteObjects."), req)
+    }
+    if verify_content_md5(req) is .Some(e) { return err_resp(e, req) }
+    if cs.error is .Some(e) { return err_resp(e, req) }
+    if verify_checksum(cs.alg.clone(), cs.value.clone(), req.body.view_of()) is .Some(e) {
+        return err_resp(e, req)
+    }
+    let text: str = try { std.bytes.to_str(req.body.view_of())? } catch { _ => return err_resp(core.err_malformed_xml(), req) }
+    let .Some(root) = core.xml_parse(text.trim()) else { return err_resp(core.err_malformed_xml(), req) }
+    if root.name != "Delete" { return err_resp(core.err_malformed_xml(), req) }
+    let objects: Vec<core.XmlNode> = core.xml_children(root.clone(), "Object")
+    if objects.len() == 0 { return err_resp(core.err_malformed_xml(), req) }
+    let quiet: bool = core.xml_child_text(root.clone(), "Quiet") == .Some("true")
+    let deleted_xml: str = ""
+    let errors_xml: str = ""
+    for obj in objects {
+        let key: str = core.xml_child_text(obj, "Key") ?? ""
+        if key.is_empty() {
+            errors_xml.push("<Error><Key></Key><Code>InvalidArgument</Code><Message>Key is required</Message></Error>")
+        } else {
+            let _ = store.delete_object(mut st.store, req.bucket.clone(), key.clone())
+            if !quiet {
+                deleted_xml.push("<Deleted><Key>${core.xml_escape(key)}</Key></Deleted>")
+            }
+        }
+    }
+    resp_xml(200, xml_doc("<DeleteResult xmlns=\"$S3_XMLNS\">$deleted_xml$errors_xml</DeleteResult>"))
+}
+
+/// Parses `x-amz-copy-source` (`/bucket/key?versionId=...`, URL-encoded) into (bucket, key).
+fn parse_copy_source(raw: str) -> Option<(str, str)> {
+    let v: str = raw.trim()
+    let no_query: str = if v.contains("?") {
+        let .Some(at) = try { .Some(v.find("?")?) } catch { _ => .None } else { return .None }
+        v[0..at].clone()
+    } else {
+        v.clone()
+    }
+    let decoded: str = core.percent_decode(no_query)
+    let rest: str = if decoded.starts_with("/") { decoded[1..decoded.len].clone() } else { decoded.clone() }
+    let .Some(slash) = try { .Some(rest.find("/")?) } catch { _ => .None } else { return .None }
+    let src_bucket: str = rest[0..slash].clone()
+    let src_key: str = rest[slash + 1..rest.len].clone()
+    if src_bucket.is_empty() || src_key.is_empty() { return .None }
+    .Some((src_bucket, src_key))
+}
+
+pub fn op_copy_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    if !core.valid_key(req.key.clone(), core.MAX_KEY_BYTES) {
+        return err_resp(core.err_key_too_long(), req)
+    }
+    let .Some(source_header) = core.header_get(req.headers, "x-amz-copy-source") else {
+        return err_resp(core.err_invalid_argument("x-amz-copy-source is required"), req)
+    }
+    let .Some(src) = parse_copy_source(source_header) else {
+        return err_resp(core.err_invalid_argument("Invalid copy source object"), req)
+    }
+    let (src_bucket, src_key) = src
+    if !store.bucket_exists(st.store, src_bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let .Some(src_meta) = store.get_object(st.store, src_bucket.clone(), src_key.clone()) else {
+        return err_resp(core.err_no_such_key(), req)
+    }
+    let directive: str = core.ascii_lower(core.header_get(req.headers, "x-amz-metadata-directive") ?? "copy")
+    if directive != "copy" && directive != "replace" {
+        return err_resp(core.err_invalid_argument("Unknown metadata directive."), req)
+    }
+    if src_bucket == req.bucket && src_key == req.key && directive != "replace" {
+        return err_resp(core.err_invalid_request("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes."), req)
+    }
+    // Copy-source conditions.
+    if !core.evaluate_copy_source_conditions(src_meta.etag.clone(), src_meta.last_modified, opt_header(req, "x-amz-copy-source-if-match"), opt_header(req, "x-amz-copy-source-if-none-match"), opt_date(req, "x-amz-copy-source-if-modified-since"), opt_date(req, "x-amz-copy-source-if-unmodified-since")) {
+        return err_resp(core.err_precondition_failed(), req)
+    }
+    // Destination preconditions.
+    let existing: Option<core.ObjectMeta> = store.get_object(st.store, req.bucket.clone(), req.key.clone())
+    let exists: bool = existing is .Some(_)
+    let etag_cur: str = ""
+    let lm_cur: i64 = 0
+    if existing is .Some(o) {
+        etag_cur = o.etag.clone()
+        lm_cur = o.last_modified
+    }
+    if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
+        return err_resp(core.err_precondition_failed(), req)
+    }
+    let .Some(data) = store.read_object_bytes(st.store, src_bucket.clone(), src_key.clone()) else {
+        return err_resp(core.err_internal(), req)
+    }
+    let replace: bool = directive == "replace"
+    let content_type: str = if replace { request_content_type(req) } else { src_meta.content_type.clone() }
+    let headers: Vec<core.Pair> = if replace { collect_system_headers(req) } else { src_meta.headers.clone() }
+    let user_meta: Vec<core.Pair> = if replace { collect_user_meta(req) } else { src_meta.user_meta.clone() }
+    if user_meta_size(user_meta.clone()) > core.max_metadata_bytes(cfg.profile) {
+        return err_resp(core.err_metadata_too_large(), req)
+    }
+    let storage_class: str = if core.header_get(req.headers, "x-amz-storage-class") is .Some(_) { request_storage_class(req) } else { src_meta.storage_class.clone() }
+    let meta: core.ObjectMeta = build_object_meta(req, req.bucket.clone(), req.key.clone(), data.view_of(), now, content_type, headers, user_meta, [], "".clone(), storage_class)
+    let etag: str = meta.etag.clone()
+    if !store.put_object(mut st.store, req.bucket.clone(), meta, data) {
+        return err_resp(core.err_internal(), req)
+    }
+    let xml: str = "<CopyObjectResult xmlns=\"$S3_XMLNS\">${etag_xml(etag)}\n<LastModified>${core.iso8601(now)}</LastModified></CopyObjectResult>"
+    resp_xml(200, xml_doc(xml))
+}

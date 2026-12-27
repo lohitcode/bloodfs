@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 BloodFS contributors
+name: license
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  notices-and-spdx:
+    name: notices, SPDX headers, allowlist
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: License and notice presence check
+        run: bash scripts/gen-notices.sh --check
+
+      - name: SPDX header check
+        run: bash scripts/check-spdx.sh
+
+      - name: Banned-license identifier guard
+        run: |
+          set -euo pipefail
+          if grep -rnE "SPDX-License-Identifier:[[:space:]]*(A?GPL|LGPL|SSPL|BUSL|FSL|Elastic|UNLICENSED)" \
+               --include='*.blood' --include='*.sh' --include='*.toml' --include='*.yml' --include='Dockerfile' . ; then
+            echo "::error::Copyleft/source-available SPDX identifier found in project files; see scripts/license-allowlist.toml"
+            exit 1
+          fi
+          echo "No denied SPDX identifiers found."
+
+      - name: Validate license allowlist TOML
+        run: |
+          python3 - <<'EOF'
+          import tomllib
+          with open("scripts/license-allowlist.toml", "rb") as f:
+              data = tomllib.load(f)
+          assert data["schema"] == 1
+          assert "Apache-2.0" in data["policy"]["allowed"]
+          print("license-allowlist.toml: valid (%d allowed licenses)" % len(data["policy"]["allowed"]))
+          EOF
+
+      # Notice freshness beyond the presence/pin checks (SBOM generation and an
+      # automated diff against the pinned Blood release's THIRD-PARTY-NOTICES.md)
+      # is a manual review step in docs/UPGRADING.md Part B until the toolchain
+      # ships a machine-readable component list.
+
+  ffi-guard:
+    name: FFI / native dependency guard
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Reject ffi blocks, allow_ffi, and native C sources without review
+        run: |
+          set -euo pipefail
+          hits="$(grep -rnE '(^|[^[:alnum:]_])(ffi[[:space:]]*:|allow_ffi[[:space:]]*:[[:space:]]*true|allow_ffi[[:space:]]*=[[:space:]]*true)' \
+            --include='package.blood' --include='workspace.blood' --include='package.lock' . \
+            | grep -v '/vendor/' || true)"
+          if [ -n "$hits" ]; then
+            echo "::error::FFI or native dependency declaration found. BloodFS is pure Blood (glibc/libm only); adding native code requires license review and an allowlist update (scripts/license-allowlist.toml)."
+            echo "$hits"
+            exit 1
+          fi
+          native="$(find . -path ./.git -prune -o -type f \
+            \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.m' -o -name '*.S' \) \
+            -not -path './vendor/*' -print | sort)"
+          if [ -n "$native" ]; then
+            echo "::error::Native C/ObjC sources found in the workspace; requires license and security review."
+            echo "$native"
+            exit 1
+          fi
+          echo "FFI guard: ok (no ffi declarations, allow_ffi flags, or native sources)."

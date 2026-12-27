@@ -1,0 +1,28 @@
+BloodFS
+Copyright 2026 BloodFS contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by Anomaly as part of the Blood
+programming language (https://github.com/anomalyco/blood), Copyright (c) 2026
+Anomaly, licensed under the MIT License (full text in THIRD-PARTY-NOTICES.md).
+
+This product also includes or is derived from third-party works listed in
+THIRD-PARTY-NOTICES.md, including Unicode character data and property tables
+(Unicode License V3, full text in UNICODE-LICENSE.txt).
+
+BloodFS is an independent project. It is not affiliated with, endorsed by, or
+sponsored by Anomaly. "Blood" refers to the Blood programming language
+(https://blood-lang.org) and is used under its MIT license.
+
+Amazon, AWS, Amazon S3, and S3 are trademarks of Amazon.com, Inc. or its
+affiliates. Cloudflare and R2 are trademarks of Cloudflare, Inc. Use of these
+names describes API compatibility only and does not imply endorsement.
+BloodFS is not affiliated with, endorsed by, or sponsored by Amazon or
+Cloudflare.
+
+This product includes cryptographic functionality implemented in the Blood
+language. It is publicly available open-source software; this statement is
+informational only and is not legal or export-classification advice.
+
+BloodFS is intended for local development and CI use only. See SECURITY.md.

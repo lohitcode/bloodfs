@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Unit tests for the console's pure helpers: escaping, CSP hash, presign URL builder, CORS JSON
+/// validation, listing shape, preview classification, host/origin guards and log windowing.
+/// No host services are needed: every test runs on plain values.
+namespace bloodfs
+
+priv fn ui_test_cfg() -> Config {
+    Config {
+        command: "serve".clone(),
+        profile: core.Profile.S3,
+        access_key: "bloodfs".clone(),
+        secret_key: "bloodfs-dev-secret".clone(),
+        signing_region: "".clone(),
+        data_dir: "memory".clone(),
+        memory: true,
+        host: "127.0.0.1".clone(),
+        port: 9000,
+        buckets: [],
+        log_format: "text".clone(),
+        max_body: 67108864,
+        max_head: 16384,
+        max_headers: 64,
+        skew_seconds: 900,
+        json: false,
+        auto_migrate: true,
+        ui: true,
+        ui_port: 9001,
+        error: "".clone(),
+    }
+}
+
+priv fn ui_test_entry(key: str, size: u64) -> core.ListEntry {
+    core.ListEntry {
+        key: key.clone(),
+        size: size,
+        etag: "etag-$size".clone(),
+        last_modified: 1798329600,
+        storage_class: "STANDARD".clone(),
+    }
+}
+
+priv fn ui_test_header(name: str, value: str) -> core.Header {
+    core.Header { name: name.clone(), value: value.clone() }
+}
+
+test "html_escape and attr_escape neutralise markup, quotes and control characters" {
+    assert html_escape("<script>alert('x' + \"y\") & z</script>") == "&lt;script&gt;alert(&#39;x&#39; + &quot;y&quot;) &amp; z&lt;/script&gt;"
+    assert html_escape("plain text 123") == "plain text 123"
+    assert html_escape("") == ""
+    assert attr_escape("\" onmouseover=\"alert(1)") == "&quot; onmouseover=&quot;alert(1)"
+    assert attr_escape("a\nb\tc\rd") == "a&#10;b&#9;c&#13;d"
+    assert attr_escape("<&>\"'") == "&lt;&amp;&gt;&quot;&#39;"
+}
+
+test "theme script hash is stable and CSP pins it" {
+    assert theme_script_hash() == "0MEnVZB5YcxBDkKR474GyX2kHMHDba7zvUBqQEBhqf8="
+    let csp: str = ui_page_csp()
+    assert csp.contains("script-src 'self' 'sha256-0MEnVZB5YcxBDkKR474GyX2kHMHDba7zvUBqQEBhqf8='")
+    assert csp.contains("default-src 'none'")
+    assert csp.contains("frame-ancestors 'none'")
+    assert csp.contains("connect-src 'self'")
+}
+
+test "embedded assets stay offline and injection-free" {
+    assert !APP_CSS.contains("url(")
+    assert !APP_CSS.contains("http://") && !APP_CSS.contains("https://")
+    assert !APP_CSS.contains("@import")
+    assert !APP_JS.contains("innerHTML")
+    assert !APP_JS.contains("outerHTML")
+    assert !APP_JS.contains("insertAdjacentHTML")
+    assert !APP_JS.contains("document.write")
+    assert !APP_JS.contains("eval(")
+    // Event handlers are attached with addEventListener only (el(..., { on: { click: fn } })),
+    // never as inline on* attribute properties that CSP would block.
+    assert !APP_JS.contains("onClick:") && !APP_JS.contains("onChange:") && !APP_JS.contains("onInput:") && !APP_JS.contains("onSubmit:")
+    assert APP_JS.contains("fetch(")
+    assert APP_JS.contains("textContent")
+    assert APP_JS.contains("cors-json")
+    assert APP_JS.contains("hero-endpoint")
+    assert APP_JS.contains("data-theme-choice")
+    assert THEME_SCRIPT.contains("localStorage")
+}
+
+test "stylesheet follows the editorial monochrome system" {
+    // Canvas, paper and the single danger accent.
+    assert APP_CSS.contains("--bg: #000000")
+    assert APP_CSS.contains("--bg: #f4f4f1")
+    assert APP_CSS.contains("--fg: #ffffff")
+    assert APP_CSS.contains("--fg: #0b0b0b")
+    assert APP_CSS.contains("--danger: #ff5c4d")
+    assert APP_CSS.contains("--danger: #c62828")
+    assert APP_CSS.contains("--invert-bg: #fafafa")
+    assert APP_CSS.contains("--invert-fg: #0c0c0c")
+    // Type stacks: Helvetica Neue display + system monospace, no webfonts.
+    assert APP_CSS.contains("\"Helvetica Neue\", Helvetica, Arial, sans-serif")
+    assert APP_CSS.contains("ui-monospace")
+    // Square, flat, hairline: no radii, shadows, gradients or glass.
+    assert APP_CSS.contains("border-radius: 0")
+    assert !APP_CSS.contains("border-radius: 4") && !APP_CSS.contains("border-radius: 6") && !APP_CSS.contains("border-radius: 7") && !APP_CSS.contains("border-radius: 8")
+    assert !APP_CSS.contains("border-radius: 9") && !APP_CSS.contains("border-radius: 10") && !APP_CSS.contains("border-radius: 12") && !APP_CSS.contains("border-radius: 999")
+    assert !APP_CSS.contains("box-shadow")
+    assert !APP_CSS.contains("gradient")
+    assert !APP_CSS.contains("backdrop-filter")
+    assert !APP_CSS.contains("@font-face")
+    // Reduced motion is respected.
+    assert APP_CSS.contains("prefers-reduced-motion: reduce")
+}
+
+test "ui_bind_host mirrors the API host instead of hardcoding loopback" {
+    assert ui_bind_host(ui_test_cfg()) == "127.0.0.1"
+    let docker_cfg: Config = Config { host: "0.0.0.0".clone(), ..ui_test_cfg() }
+    assert ui_bind_host(docker_cfg) == "0.0.0.0"
+    let named_cfg: Config = Config { host: "localhost".clone(), ..ui_test_cfg() }
+    assert ui_bind_host(named_cfg) == "localhost"
+}
+
+test "rendered page escapes dynamic config and carries no unresolved placeholders" {
+    let cfg: Config = ui_test_cfg()
+    let page: str = render_app_page(cfg)
+    assert page.starts_with("<!doctype html>")
+    assert page.contains("<script>")
+    assert page.contains("v0.1.0")
+    assert page.contains("Blood 0.0.24")
+    assert page.contains("http://127.0.0.1:9000")
+    assert page.contains("not affiliated with Anomaly, AWS or Cloudflare")
+    assert !page.contains("{{THEME_SCRIPT}}")
+    assert !page.contains("{{VERSION}}")
+    assert !page.contains("{{BLOOD}}")
+    assert !page.contains("{{PROFILE}}")
+    assert !page.contains("{{REGION}}")
+    assert !page.contains("{{API_PORT}}")
+    assert !page.contains("{{UI_PORT}}")
+    // Editorial masthead, numbered index navigation and terminal chrome.
+    assert page.contains("class=\"wordmark\"")
+    assert page.contains("v0.1.0 / BLOOD 0.0.24")
+    assert page.contains("Local objects.")
+    assert page.contains("S3 / R2 EMULATOR FOR THE BLOOD LANGUAGE")
+    assert page.contains("S3 &amp; R2 COMPATIBLE · LOCAL DEVELOPMENT &amp; CI ONLY")
+    assert page.contains("[1]</span>Buckets &amp; Objects")
+    assert page.contains("[2]</span>Keys &amp; Snippets")
+    assert page.contains("[3]</span>Bucket Settings")
+    assert page.contains("[4]</span>Live Request Log")
+    assert page.contains("id=\"cors-json\"")
+    assert page.contains("id=\"preview-key\"")
+    assert page.contains("SYSTEM") && page.contains("LIGHT") && page.contains("DARK")
+    // Landmarks, skip link, tabs and live regions are part of the shell.
+    assert page.contains("<header")
+    assert page.contains("<nav")
+    assert page.contains("<main id=\"main\"")
+    assert page.contains("<footer")
+    assert page.contains("class=\"skip-link\"")
+    assert page.contains("role=\"tablist\"")
+    assert page.contains("aria-live=\"polite\"")
+    assert page.contains("<dialog")
+    // No inline style attributes (CSP style-src 'self') and no inline event handlers.
+    assert !page.contains("style=\"")
+    assert !page.contains("onclick=")
+}
+
+test "render_app_page escapes hostile configuration values" {
+    let cfg: Config = Config { access_key: "<b>".clone(), signing_region: "<script>alert(1)</script>".clone(), ..ui_test_cfg() }
+    let page: str = render_app_page(cfg)
+    assert page.contains("v0.1.0")
+    // The region placeholder is escaped; the static template never interpolates access or secret keys.
+    assert !page.contains("<script>alert(1)</script>")
+    assert page.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert !page.contains("<b>")
+}
+
+test "presign URL matches the SigV4 presigned GET vector" {
+    let now: i64 = core.epoch_from_civil(2026, 1, 1, 0, 0, 0)
+    let p: UiPresignResponse = build_presign_url("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "us-east-1", "localhost:9000", "mybucket", "dir/hello world.txt", "GET", 900, now)
+    assert p.url == "http://localhost:9000/mybucket/dir/hello%20world.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=4b2ea43365d3807d5511b4e2024bb31bb778498b2ed2458d3c2cf1f5e6404736"
+    assert p.method == "GET" && p.bucket == "mybucket" && p.key == "dir/hello world.txt"
+    assert p.host == "localhost:9000" && p.expires == 900
+    assert p.expiresAt == core.iso8601(now + 900)
+}
+
+test "presign URL round-trips through the server-side parser and verifier" {
+    let now: i64 = core.epoch_from_civil(2026, 12, 27, 10, 12, 3)
+    let host: str = "127.0.0.1:9000"
+    let p: UiPresignResponse = build_presign_url("bloodfs", "bloodfs-dev-secret", "auto", host, "my-bucket", "a b/c+d?e.txt", "PUT", 300, now)
+    assert p.method == "PUT" && p.expires == 300
+    assert p.url.starts_with("http://127.0.0.1:9000/my-bucket/a%20b/c%2Bd%3Fe.txt?")
+    // Split the URL back into raw path + raw query the way the S3 data plane sees it.
+    let after_scheme: str = p.url["http://127.0.0.1:9000".len..p.url.len].clone()
+    let (raw_path, raw_query) = core.split_target(after_scheme)
+    assert raw_path == "/my-bucket/a%20b/c%2Bd%3Fe.txt"
+    let parsed: Option<core.PresignParams> = core.parse_presign_query(raw_query.clone())
+    if parsed is .Some(pp) {
+        assert pp.access_key == "bloodfs" && pp.region_name == "auto" && pp.service == "s3"
+        assert pp.amz_date == "20261227T101203Z" && pp.expires == 300
+        assert pp.signed_headers.len() == 1 && pp.signed_headers[0] == "host"
+        let headers: Vec<core.Header> = [ui_test_header("host", host)]
+        let expected: str = core.expected_presign_signature("bloodfs-dev-secret", pp, "PUT", raw_path.clone(), raw_query.clone(), headers)
+        assert core.signatures_match(expected, pp.signature)
+    } else {
+        assert false
+    }
+}
+
+test "presign expiry clamping and percent-encoded credentials" {
+    assert clamp_presign_expires(0) == 1
+    assert clamp_presign_expires(1) == 1
+    assert clamp_presign_expires(300) == 300
+    assert clamp_presign_expires(604800) == 604800
+    assert clamp_presign_expires(999999) == 604800
+    let now: i64 = core.epoch_from_civil(2026, 1, 1, 0, 0, 0)
+    let p: UiPresignResponse = build_presign_url("AK/+key", "secret", "us-east-1", "127.0.0.1:9000", "b", "k", "get", 0, now)
+    assert p.method == "GET" && p.expires == 1
+    assert p.url.contains("X-Amz-Credential=AK%2F%2Bkey%2F20260101%2Fus-east-1%2Fs3%2Faws4_request")
+    assert p.url.contains("X-Amz-Expires=1&")
+    let p2: UiPresignResponse = build_presign_url("ak", "secret", "us-east-1", "127.0.0.1:9000", "b", "k", "PUT", 604800, now)
+    assert p2.url.contains("X-Amz-Expires=604800&")
+    let p3: UiPresignResponse = build_presign_url("ak", "secret", "us-east-1", "127.0.0.1:9000", "b", "k", "PUT", 5000000, now)
+    assert p3.expires == 604800
+}
+
+test "CORS payload parsing accepts valid rules and normalizes methods" {
+    let body: str = "{\"rules\":[{\"id\":\" web \",\"allowedOrigins\":[\"http://localhost:3000\",\" https://*.example.com \"],\"allowedMethods\":[\"get\",\"Put\",\"GET\"],\"allowedHeaders\":[\"*\",\"  \"],\"exposeHeaders\":[\"ETag\"],\"maxAgeSeconds\":3000}]}"
+    match ui_parse_cors_payload(body) {
+        .Ok(rules) => {
+            assert rules.len() == 1
+            assert rules[0].id == "web"
+            assert rules[0].allowed_origins.len() == 2 && rules[0].allowed_origins[1] == "https://*.example.com"
+            assert rules[0].allowed_methods.len() == 2 && rules[0].allowed_methods[0] == "GET" && rules[0].allowed_methods[1] == "PUT"
+            assert rules[0].allowed_headers.len() == 1 && rules[0].allowed_headers[0] == "*"
+            assert rules[0].expose_headers.len() == 1 && rules[0].expose_headers[0] == "ETag"
+            assert rules[0].max_age_seconds == 3000
+        }
+        .Err(_) => { assert false }
+    }
+    // Field defaults apply when optional fields are omitted.
+    match ui_parse_cors_payload("{\"rules\":[{\"allowedOrigins\":[\"*\"],\"allowedMethods\":[\"GET\"]}]}") {
+        .Ok(r) => {
+            assert r.len() == 1 && r[0].id == "" && r[0].max_age_seconds == -1 && r[0].allowed_origins.len() == 1
+        }
+        .Err(_) => { assert false }
+    }
+}
+
+test "CORS payload validation rejects bad shapes" {
+    assert ui_parse_cors_payload("not json") is .Err(_)
+    assert ui_parse_cors_payload("{}") is .Err(_)
+    assert ui_parse_cors_payload("{\"rules\":[]}") is .Err(_)
+    assert ui_parse_cors_payload("{\"rules\":[{\"allowedOrigins\":[],\"allowedMethods\":[\"GET\"]}]}") is .Err(_)
+    assert ui_parse_cors_payload("{\"rules\":[{\"allowedOrigins\":[\"*\"],\"allowedMethods\":[]}]}") is .Err(_)
+    assert ui_parse_cors_payload("{\"rules\":[{\"allowedOrigins\":[\"*\"],\"allowedMethods\":[\"PATCH\"]}]}") is .Err(_)
+    assert ui_parse_cors_payload("{\"rules\":[{\"allowedOrigins\":[\"*\"],\"allowedMethods\":[\"GET\"],\"maxAgeSeconds\":-5}]}") is .Err(_)
+    assert ui_parse_cors_payload("{\"rules\":[{\"allowedOrigins\":[\"   \"],\"allowedMethods\":[\"GET\"]}]}") is .Err(_)
+    // Round-trip of the console structure: encoding UiCorsRuleIn yields the shape the parser accepts.
+    let rule: UiCorsRuleIn = UiCorsRuleIn { id: "r1".clone(), allowedOrigins: ["*".clone()], allowedMethods: ["GET".clone(), "PUT".clone()], allowedHeaders: [], exposeHeaders: [], maxAgeSeconds: 600 }
+    let enc: str = std.json.encode(UiCorsPayload { rules: [rule].clone() })
+    assert enc.contains("\"allowedOrigins\":[\"*\"]")
+    assert enc.contains("\"maxAgeSeconds\":600")
+    assert ui_parse_cors_payload(enc.clone()) is .Ok(_)
+}
+
+test "listing shape groups common prefixes, dedupes and supports flat mode" {
+    let entries: Vec<core.ListEntry> = [
+        ui_test_entry("a.txt", 1),
+        ui_test_entry("logs/2025/old.txt", 4),
+        ui_test_entry("logs/2026/dec.txt", 2),
+        ui_test_entry("logs/2026/nov.txt", 3),
+        ui_test_entry("logs/run.log", 5),
+        ui_test_entry("reads/x", 6),
+    ]
+    // Delimiter "/" under "logs/".
+    let logs: Vec<core.ListEntry> = store_list_prefix(entries.clone(), "logs/")
+    let (prefixes, objects, truncated) = ui_shape_listing(logs, "logs/".clone(), "/".clone())
+    assert !truncated
+    assert prefixes.len() == 2
+    assert prefixes[0] == "logs/2025/" && prefixes[1] == "logs/2026/"
+    assert objects.len() == 1 && objects[0].key == "logs/run.log" && objects[0].size == 5
+    // Root with delimiter.
+    let (root_prefixes, root_objects, _t) = ui_shape_listing(entries.clone(), "".clone(), "/".clone())
+    assert root_prefixes.len() == 2 && root_prefixes[0] == "logs/" && root_prefixes[1] == "reads/"
+    assert root_objects.len() == 1 && root_objects[0].key == "a.txt"
+    // Flat mode keeps every key (entries arrive prefix-filtered from the store).
+    let flat_entries: Vec<core.ListEntry> = store_list_prefix(entries.clone(), "logs/".clone())
+    let (flat_prefixes, flat_objects, _t2) = ui_shape_listing(flat_entries, "logs/".clone(), "".clone())
+    assert flat_prefixes.len() == 0 && flat_objects.len() == 4
+    // Listing metadata is ISO formatted.
+    assert flat_objects[0].lastModified.contains("T")
+    assert flat_objects[0].storageClass == "STANDARD"
+}
+
+priv fn store_list_prefix(entries: Vec<core.ListEntry>, prefix: str) -> Vec<core.ListEntry> {
+    let out: Vec<core.ListEntry> = []
+    for e in entries {
+        if e.key.starts_with(prefix.clone()) { out.push(e.clone()) }
+    }
+    out
+}
+
+test "listing shape truncates huge responses" {
+    let entries: Vec<core.ListEntry> = []
+    for i in 0..2100 {
+        entries.push(ui_test_entry("obj-${i}.txt".clone(), i))
+    }
+    let (_p, objects, truncated) = ui_shape_listing(entries, "".clone(), "".clone())
+    assert truncated
+    assert objects.len() == UI_MAX_LIST_ITEMS
+}
+
+test "preview classification and content-type cleanup" {
+    assert ui_mime_base("Text/Plain; charset=utf-8") == "text/plain"
+    assert ui_mime_base(" APPLICATION/JSON ") == "application/json"
+    assert ui_preview_kind("text/plain") == "text"
+    assert ui_preview_kind("text/html; charset=utf-8") == "text"
+    assert ui_preview_kind("application/json; charset=utf-8") == "text"
+    assert ui_preview_kind("application/xml") == "text"
+    assert ui_preview_kind("application/ld+json") == "text"
+    assert ui_preview_kind("image/svg+xml") == "text"
+    assert ui_preview_kind("image/png") == "image"
+    assert ui_preview_kind("image/jpeg") == "image"
+    assert ui_preview_kind("application/octet-stream") == ""
+    assert ui_preview_kind("application/zip") == ""
+    assert ui_clean_content_type("text/plain\r\nX-Injected: 1") == "text/plainX-Injected: 1"
+    assert ui_clean_content_type("   ") == "application/octet-stream"
+    assert ui_clean_content_type("") == "application/octet-stream"
+    assert ui_clean_content_type("image/png") == "image/png"
+}
+
+test "download disposition sanitises fallbacks and encodes unicode names" {
+    assert ui_download_disposition("dir/report.txt") == "attachment; filename=\"report.txt\"; filename*=UTF-8''report.txt"
+    let d: str = ui_download_disposition("a/b \"cut\".txt")
+    assert d == "attachment; filename=\"b _cut_.txt\"; filename*=UTF-8''b%20%22cut%22.txt"
+    let u: str = ui_download_disposition("dossier/été.txt")
+    assert u == "attachment; filename=\"__t__.txt\"; filename*=UTF-8''%C3%A9t%C3%A9.txt"
+    assert ui_download_disposition("trailing/") == "attachment; filename=\"download\"; filename*=UTF-8''download"
+}
+
+test "host allowlist and same-origin guards" {
+    let cfg: Config = ui_test_cfg()
+    assert ui_host_name("127.0.0.1:9001") == "127.0.0.1"
+    assert ui_host_name("LocalHost:9001") == "localhost"
+    assert ui_host_name("[::1]:9001") == "[::1]"
+    assert ui_host_name("example.com") == "example.com"
+    assert ui_host_allowed(cfg.clone(), "127.0.0.1:9001")
+    assert ui_host_allowed(cfg.clone(), "localhost:9001")
+    assert ui_host_allowed(cfg.clone(), "[::1]:9001")
+    assert !ui_host_allowed(cfg.clone(), "evil.example:9001")
+    assert !ui_host_allowed(cfg.clone(), "127.0.0.1.evil.example")
+    assert !ui_host_allowed(cfg.clone(), "")
+    let exposed: Config = Config { host: "0.0.0.0".clone(), ..ui_test_cfg() }
+    assert ui_host_allowed(exposed, "anything.example:9001")
+
+    let same: Vec<core.Header> = [ui_test_header("origin", "http://127.0.0.1:9001")]
+    assert ui_same_origin(same.clone(), "127.0.0.1:9001")
+    assert ui_same_origin([].clone(), "127.0.0.1:9001")
+    let cross: Vec<core.Header> = [ui_test_header("origin", "http://evil.example")]
+    assert !ui_same_origin(cross.clone(), "127.0.0.1:9001")
+    let null_origin: Vec<core.Header> = [ui_test_header("origin", "null")]
+    assert !ui_same_origin(null_origin.clone(), "127.0.0.1:9001")
+    let fetch_cross: Vec<core.Header> = [ui_test_header("sec-fetch-site", "cross-site")]
+    assert !ui_same_origin(fetch_cross.clone(), "127.0.0.1:9001")
+    let fetch_same: Vec<core.Header> = [ui_test_header("sec-fetch-site", "same-origin"), ui_test_header("origin", "http://localhost:9001")]
+    assert ui_same_origin(fetch_same.clone(), "localhost:9001")
+}
+
+test "logs endpoint windows by since, reports counters and detects gaps" {
+    let st: ServerState = new_state(store.memory(), 1798329600)
+    st.requests = 3
+    st.bytesIn = 10
+    st.bytesOut = 30
+    for i in 0..3 {
+        st.logNextSeq = i
+        push_log(mut st, LogEntry { seq: i, time: core.iso8601(1798329600 + i.to_i64()), requestId: "req-$i".clone(), method: "GET".clone(), path: "/b/k$i".clone(), status: 200, bytesSent: 10, durationMs: 1, errorCode: "".clone() })
+    }
+    // Simulate ring wrap: bump the sequence far ahead with only three buffered entries.
+    st.logNextSeq = 500
+    let all: Resp = ui_logs(st, "since=0".clone())
+    let body: str = std.bytes.to_str(all.body.view_of()) ?? ""
+    assert body.contains("\"latestSeq\":500")
+    assert body.contains("\"seq\":0") && body.contains("\"seq\":2")
+    assert body.contains("\"requests\":3") && body.contains("\"bytesIn\":10") && body.contains("\"bytesOut\":30")
+    assert body.contains("\"gap\":false")
+    assert body.contains("\"ringCapacity\":1000")
+    let recent: Resp = ui_logs(st, "since=2".clone())
+    let recent_body: str = std.bytes.to_str(recent.body.view_of()) ?? ""
+    assert !recent_body.contains("\"seq\":1") && recent_body.contains("\"seq\":2")
+    assert recent_body.contains("\"gap\":false")
+    // since=10 while the ring only holds seq 0..2 and next seq is 500 -> a gap.
+    let gap: Resp = ui_logs(st, "since=10".clone())
+    let gap_body: str = std.bytes.to_str(gap.body.view_of()) ?? ""
+    assert gap_body.contains("\"gap\":true")
+    assert gap_body.contains("\"entries\":[]")
+    // Invalid since falls back to zero.
+    let bad: Resp = ui_logs(st, "since=abc".clone())
+    let bad_body: str = std.bytes.to_str(bad.body.view_of()) ?? ""
+    assert bad_body.contains("\"seq\":0") && bad_body.contains("\"gap\":false")
+}
+
+test "state and error JSON serializers escape strings" {
+    let st: ServerState = new_state(store.memory(), 1798329600)
+    st.requests = 7
+    let cfg: Config = ui_test_cfg()
+    let r: Resp = ui_state(cfg, st)
+    let body: str = std.bytes.to_str(r.body.view_of()) ?? ""
+    assert body.contains("\"product\":\"bloodfs\"")
+    assert body.contains("\"version\":\"0.1.0\"")
+    assert body.contains("\"blood\":\"0.0.24\"")
+    assert body.contains("\"profile\":\"s3\"")
+    assert body.contains("\"region\":\"us-east-1\"")
+    assert body.contains("\"endpoint\":\"http://127.0.0.1:9000\"")
+    assert body.contains("\"apiPort\":9000") && body.contains("\"uiPort\":9001")
+    assert body.contains("\"bucketCount\":0") && body.contains("\"objectCount\":0")
+    assert body.contains("\"requests\":7")
+    assert body.contains("\"presignMaxExpires\":604800")
+    assert body.contains("\"previewLimit\":65536")
+    assert body.contains("\"dataMode\":\"memory\"")
+    let err: Resp = ui_json_error(409, "quote \" and <tag> & slash \\ line\nbreak")
+    let ebody: str = std.bytes.to_str(err.body.view_of()) ?? ""
+    assert err.status == 409
+    assert ebody == "{\"error\":\"quote \\\" and <tag> & slash \\\\ line\\nbreak\"}"
+}
+
+test "endpoint host normalisation" {
+    let cfg: Config = ui_test_cfg()
+    assert ui_endpoint_host(cfg.clone()) == "127.0.0.1"
+    assert ui_client_endpoint(cfg.clone()) == "http://127.0.0.1:9000"
+    let wildcard: Config = Config { host: "0.0.0.0".clone(), port: 9100, ..ui_test_cfg() }
+    assert ui_endpoint_host(wildcard.clone()) == "127.0.0.1"
+    assert ui_client_endpoint(wildcard.clone()) == "http://127.0.0.1:9100"
+    let local: Config = Config { host: "localhost".clone(), ..ui_test_cfg() }
+    assert ui_endpoint_host(local) == "127.0.0.1"
+    let named: Config = Config { host: "10.0.0.5".clone(), ..ui_test_cfg() }
+    assert ui_endpoint_host(named.clone()) == "10.0.0.5"
+    assert ui_client_endpoint(named) == "http://10.0.0.5:9000"
+}

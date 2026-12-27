@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Hashing, HMAC, base64/hex and S3 checksum helpers built on Blood's pure std.crypto/std.enc/std.hash.
+/// std.crypto is unaudited and BloodFS is local-dev/CI-only; see SECURITY.md.
+namespace core
+
+pub fn sha256_raw(data: [u8]) -> [u8; 32] {
+    std.crypto.sha256(data)
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest: [u8; 32] = std.crypto.sha256(data)
+    std.enc.hex_str(digest)
+}
+
+pub fn sha1_hex(data: [u8]) -> str {
+    let digest: [u8; 20] = std.crypto.sha1(data)
+    std.enc.hex_str(digest)
+}
+
+pub fn md5_raw(data: [u8]) -> [u8; 16] {
+    std.crypto.md5(data)
+}
+
+pub fn md5_hex(data: [u8]) -> str {
+    let digest: [u8; 16] = std.crypto.md5(data)
+    std.enc.hex_str(digest)
+}
+
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
+    let m: std.crypto.HmacSha256 = std.crypto.HmacSha256.new(key)
+    m.update(data)
+    m.finish()
+}
+
+pub fn hmac_sha256_hex(key: [u8], data: [u8]) -> str {
+    let digest: [u8; 32] = hmac_sha256(key, data)
+    std.enc.hex_str(digest)
+}
+
+pub fn hex_lower(bytes: [u8]) -> str {
+    std.enc.hex_str(bytes)
+}
+
+pub fn base64_encode(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, std.enc.Base64.Standard)
+}
+
+/// Strict standard-alphabet base64 decode; answers None on malformed input.
+pub fn base64_decode(s: str) -> Option<Vec<u8>> {
+    let input: Vec<u8> = std.bytes.of_str(s)
+    try {
+        let out: Vec<u8> = std.enc.base64_decode_vec(input.view_of(), std.enc.Base64.Standard)?
+        .Some(out)
+    } catch {
+        _ => .None
+    }
+}
+
+pub fn constant_time_eq(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    std.crypto.ct_eq(a, b)
+}
+
+// ---- S3 flexible checksums -------------------------------------------------
+
+pub fn crc32_value(data: [u8]) -> u32 {
+    std.hash.crc32(data)
+}
+
+pub fn crc32c_value(data: [u8]) -> u32 {
+    std.hash.crc32c(data)
+}
+
+pub fn crc32_base64(data: [u8]) -> str {
+    let v: u32 = std.hash.crc32(data)
+    let bytes: [u8; 4] = [((v >> 24) & 0xFF).to_u8(), ((v >> 16) & 0xFF).to_u8(), ((v >> 8) & 0xFF).to_u8(), (v & 0xFF).to_u8()]
+    base64_encode(bytes)
+}
+
+pub fn crc32c_base64(data: [u8]) -> str {
+    let v: u32 = std.hash.crc32c(data)
+    let bytes: [u8; 4] = [((v >> 24) & 0xFF).to_u8(), ((v >> 16) & 0xFF).to_u8(), ((v >> 8) & 0xFF).to_u8(), (v & 0xFF).to_u8()]
+    base64_encode(bytes)
+}
+
+priv const CRC64NVME_POLY: u64 = 0x9A6C9329AC4BC9B5
+pub const CRC64NVME_INIT: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Incremental CRC-64/NVME update (reflected, poly 0x9A6C9329AC4BC9B5).
+/// Start with `CRC64NVME_INIT` and XOR the final state with `CRC64NVME_INIT`.
+pub fn crc64nvme_update(mut state: u64, data: [u8]) -> u64 {
+    let poly: u64 = CRC64NVME_POLY
+    for b in data {
+        state = state ^ b.to_u64()
+        for _ in 0..8 {
+            if (state & 1u64) != 0u64 {
+                state = (state >> 1) ^ poly
+            } else {
+                state = state >> 1
+            }
+        }
+    }
+    state
+}
+
+pub fn crc64nvme_finish(state: u64) -> u64 {
+    state ^ CRC64NVME_INIT
+}
+
+pub fn crc64nvme(data: [u8]) -> u64 {
+    let st: u64 = CRC64NVME_INIT
+    crc64nvme_finish(crc64nvme_update(mut st, data))
+}
+
+pub fn crc64nvme_base64(data: [u8]) -> str {
+    crc64nvme_u64_base64(crc64nvme(data))
+}
+
+pub fn crc64nvme_u64_base64(v: u64) -> str {
+    let bytes: [u8; 8] = [
+        ((v >> 56) & 0xFF).to_u8(), ((v >> 48) & 0xFF).to_u8(),
+        ((v >> 40) & 0xFF).to_u8(), ((v >> 32) & 0xFF).to_u8(),
+        ((v >> 24) & 0xFF).to_u8(), ((v >> 16) & 0xFF).to_u8(),
+        ((v >> 8) & 0xFF).to_u8(), (v & 0xFF).to_u8(),
+    ]
+    base64_encode(bytes)
+}
+
+/// Checksum algorithms BloodFS can compute and verify.
+@derive(std.Eq, std.Show, Copy)
+pub enum ChecksumAlg {
+    Crc32
+    Crc32c
+    Crc64nvme
+    Sha1
+    Sha256
+}
+
+/// Parses an `x-amz-checksum-<alg>` suffix / `x-amz-sdk-checksum-algorithm` value (case-insensitive).
+pub fn checksum_alg_from_name(name: str) -> Option<ChecksumAlg> {
+    let lower: str = ascii_lower(name)
+    if lower == "crc32" { return .Some(.Crc32) }
+    if lower == "crc32c" { return .Some(.Crc32c) }
+    if lower == "crc64nvme" { return .Some(.Crc64nvme) }
+    if lower == "sha1" { return .Some(.Sha1) }
+    if lower == "sha256" { return .Some(.Sha256) }
+    .None
+}
+
+pub fn checksum_alg_name(alg: ChecksumAlg) -> str {
+    match alg {
+        .Crc32 => "CRC32"
+        .Crc32c => "CRC32C"
+        .Crc64nvme => "CRC64NVME"
+        .Sha1 => "SHA1"
+        .Sha256 => "SHA256"
+    }
+}
+
+pub fn checksum_alg_header_suffix(alg: ChecksumAlg) -> str {
+    match alg {
+        .Crc32 => "crc32"
+        .Crc32c => "crc32c"
+        .Crc64nvme => "crc64nvme"
+        .Sha1 => "sha1"
+        .Sha256 => "sha256"
+    }
+}
+
+/// Lower-case header name carrying the value, e.g. `x-amz-checksum-crc64nvme`.
+pub fn checksum_header_name(alg: ChecksumAlg) -> str {
+    "x-amz-checksum-${checksum_alg_header_suffix(alg)}"
+}
+
+/// XML element name for checksum values inside response bodies, e.g. `ChecksumCRC64NVME`.
+pub fn checksum_xml_element(alg: ChecksumAlg) -> str {
+    match alg {
+        .Crc32 => "ChecksumCRC32"
+        .Crc32c => "ChecksumCRC32C"
+        .Crc64nvme => "ChecksumCRC64NVME"
+        .Sha1 => "ChecksumSHA1"
+        .Sha256 => "ChecksumSHA256"
+    }
+}
+
+/// Computes the base64-encoded checksum of `data` for `alg`.
+pub fn checksum_base64(alg: ChecksumAlg, data: [u8]) -> str {
+    match alg {
+        .Crc32 => crc32_base64(data)
+        .Crc32c => crc32c_base64(data)
+        .Crc64nvme => crc64nvme_base64(data)
+        .Sha1 => base64_encode(std.crypto.sha1(data))
+        .Sha256 => base64_encode(std.crypto.sha256(data))
+    }
+}

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace core
+
+test "data state JSON round trip" {
+    let state: DataState = DataState {
+        buckets: [BucketMeta { name: "app", created_at: 1_798_390_780, cors: [CorsRule { id: "r1", allowed_origins: ["*"], allowed_methods: ["GET"], allowed_headers: [], expose_headers: [], max_age_seconds: 3000 }] }],
+        objects: [ObjectMeta {
+            bucket: "app", key: "dir/hello.txt", size: 5, etag: "5d41402abc4b2a76b9719d911017c592", content_type: "text/plain", last_modified: 1_798_390_780,
+            headers: [Pair { name: "cache-control", value: "no-cache" }],
+            user_meta: [Pair { name: "owner", value: "ada" }],
+            checksums: [Pair { name: "CRC64NVME", value: "gc/wETs+wzc=" }],
+            checksum_type: "FULL_OBJECT", storage_class: "STANDARD", part_count: 0, part_sizes: [], part_checksums: [],
+        }],
+        uploads: [UploadMeta {
+            upload_id: "up1", bucket: "app", key: "big.bin", initiated: 1_798_390_780, content_type: "application/octet-stream",
+            headers: [], user_meta: [], checksum_algorithm: "CRC64NVME", checksum_type: "", storage_class: "STANDARD",
+            parts: [PartMeta { part_number: 1, size: 5242880, etag: "abc", last_modified: 1_798_390_781, checksums: [Pair { name: "CRC64NVME", value: "xyz" }] }],
+        }],
+    }
+    let encoded: str = std.json.encode(state)
+    let decoded: DataState = std.json.decode<DataState>(encoded) ?? empty_state()
+    assert decoded == state
+    let f: FormatFile = FormatFile { format_version: 1, product: "bloodfs", created_with: "0.1.0" }
+    let fenced: FormatFile = std.json.decode<FormatFile>(std.json.encode(f)) ?? f
+    assert fenced == f
+}

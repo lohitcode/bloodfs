@@ -1,0 +1,14 @@
+{
+  "allow": [
+    "needless_clone",
+    "silent_catch",
+    "clone_in_loop",
+    "unmarked_copy",
+    "swappable_str_params",
+    "redundant_self_copy",
+    "empty_catch_swallow",
+    "bool_param_flag",
+    "unused_needs",
+    "unwired_export"
+  ]
+}

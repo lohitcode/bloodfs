@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// BloodFS entry point: CLI parsing and server bootstrap.
+namespace bloodfs
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = std.os.args()
+    let cfg: Config = resolve_config(args)
+    if !cfg.error.is_empty() {
+        std.sys.Stdio.eprintln("bloodfs: ${cfg.error}")
+        std.sys.Stdio.eprintln("Run `bloodfs help` for usage.")
+        return 2
+    }
+    if cfg.command == "help" {
+        stdout_line(HELP_TEXT.clone())
+        return 0
+    }
+    if cfg.command == "version" {
+        return cmd_version(cfg)
+    }
+    if cfg.command == "doctor" {
+        return cmd_doctor(cfg)
+    }
+    if cfg.command == "contract" {
+        return cmd_contract()
+    }
+    if cfg.command == "migrate" {
+        return cmd_migrate(cfg)
+    }
+    provide { std.tasks.PoolTasks } {
+        serve_main(cfg)
+    }
+}
+
+fn open_listener(cfg: Config) -> Option<std.os.Fd> needs { std.sys.Net } {
+    try { .Some(platform.listen(cfg.host.clone(), cfg.port)?) } catch { _ => .None }
+}
+
+fn open_signals() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    try { .Some(std.sys.Signals.open([.Int, .Term])?) } catch { _ => .None }
+}
+
+/// True when `<data-dir>/format.json` declares a formatVersion newer than this binary supports.
+/// A newer data directory is never opened for writing: serve refuses with exit code 3.
+fn data_dir_too_new(cfg: Config) -> bool needs { std.sys.Fs } {
+    if cfg.memory { return false }
+    let fpath: str = "${cfg.data_dir}/format.json"
+    let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(fpath)?) } catch { _ => .None }
+    if text_opt is .Some(text) {
+        let ff_opt: Option<core.FormatFile> = try { .Some(std.json.decode<core.FormatFile>(text)?) } catch { _ => .None }
+        if ff_opt is .Some(f) {
+            return f.format_version > core.DATA_FORMAT_VERSION
+        }
+    }
+    false
+}
+
+/// Tries to take the exclusive data-directory lock (`<dir>/.bloodfs.lock` sentinel via flock).
+/// Outer None = I/O error; Some(None) = held by another server; Some(Some(lock)) = acquired.
+fn acquire_data_dir_lock(dir: str) -> Option<Option<std.sys.Fs.Lock>> needs { std.sys.Fs } {
+    let lock_target: str = "${dir}/bloodfs"
+    try { .Some(std.sys.Fs.try_lock_path(lock_target, .Exclusive)?) } catch { _ => .None }
+}
+
+/// Bootstraps the server: refuse too-new formats (exit 3), take the data-directory lock
+/// (exit 4 when another server holds it), then run. Memory mode skips both.
+fn serve_main(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    if data_dir_too_new(cfg.clone()) {
+        std.sys.Stdio.eprintln("bloodfs: data directory '${cfg.data_dir}' was written by a newer BloodFS (formatVersion > ${core.DATA_FORMAT_VERSION}); refusing to start (exit 3). Upgrade BloodFS instead of downgrading.")
+        return 3
+    }
+    if cfg.memory {
+        return serve_run(cfg)
+    }
+    let made: bool = try { std.sys.Fs.make_dir_all(cfg.data_dir.clone())?; true } catch { _ => false }
+    if !made {
+        std.sys.Stdio.eprintln("bloodfs: cannot create data directory '${cfg.data_dir}'")
+        return 1
+    }
+    let .Some(maybe_lock) = acquire_data_dir_lock(cfg.data_dir.clone()) else {
+        std.sys.Stdio.eprintln("bloodfs: cannot lock data directory '${cfg.data_dir}'")
+        return 1
+    }
+    let .Some(dir_lock) = maybe_lock else {
+        std.sys.Stdio.eprintln("bloodfs: data directory '${cfg.data_dir}' is locked by another running BloodFS server (exit 4). Stop it first or use a different --data-dir.")
+        return 4
+    }
+    defer std.sys.Fs.Lock.release(move dir_lock)
+    serve_run(cfg)
+}
+
+/// Runs the S3 server on the main task and the optional web UI (port 9001) as a scoped sibling
+/// task that shares the same state. When the S3 server returns (signal/drain), the UI task is
+/// cancelled and joined. If the UI port cannot be bound, S3 keeps serving without the UI.
+fn serve_with_ui(cfg: Config, move shared: std.sync.Shared<std.sync.Mutex<ServerState>>, listener: std.os.Fd, signals: std.sys.SignalWatcher, opts: platform.Options) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Signals, std.sys.Poll, std.tasks.Tasks } {
+    let s3_ok: bool = scope {
+        let ui_task = fork {
+            let ui_state: std.sync.Shared<std.sync.Mutex<ServerState>> = shared.share()
+            if open_ui_listener(cfg.clone()) is .Some(ui_listener) {
+                let _rc: u8 = serve_ui(cfg.clone(), move ui_state, ui_listener)
+                std.sys.Net.close_quiet(move ui_listener)
+            } else {
+                std.sync.Shared.release_mutex(move ui_state)
+                std.sys.Stdio.eprintln("bloodfs: web UI disabled: cannot listen on port ${cfg.ui_port} (already in use?)")
+            }
+        }
+        let r: bool = provide { S3Handler(cfg.clone(), shared) } {
+            platform.serve_service(listener, signals, opts)
+        }
+        std.tasks.Task.cancel(move ui_task)
+        r
+    }
+    std.sync.Shared.release_mutex(move shared)
+    s3_ok
+}
+
+fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    let now: i64 = now_secs()
+    let st_store: store.Store = if cfg.memory { store.memory() } else { store.open(cfg.data_dir.clone()) }
+    let st: ServerState = new_state(st_store, now)
+    init_buckets(mut st, cfg.clone(), now)
+
+    let .Some(listener) = open_listener(cfg.clone()) else {
+        std.sys.Stdio.eprintln("bloodfs: cannot listen on ${cfg.host}:${cfg.port} (port in use or permission denied)")
+        return 1
+    }
+    let .Some(signals) = open_signals() else {
+        std.sys.Stdio.eprintln("bloodfs: cannot install signal handlers")
+        std.sys.Net.close_quiet(move listener)
+        return 1
+    }
+
+    let region_name: str = core.effective_region(cfg.profile, cfg.signing_region)
+    let data_label: str = if cfg.memory { "memory".clone() } else { cfg.data_dir.clone() }
+    if cfg.log_format == "json" {
+        stdout_line("{\"event\":\"server.starting\",\"schema\":\"bloodfs.log/v1\",\"version\":\"${core.BUILD_VERSION}\",\"blood\":\"${core.BLOOD_VERSION}\",\"profile\":\"${core.profile_name(cfg.profile)}\",\"region\":\"$region_name\",\"host\":\"${cfg.host}\",\"port\":${cfg.port},\"dataDir\":\"${log_safe(data_label.clone())}\",\"dataFormat\":${core.DATA_FORMAT_VERSION}}\n")
+    } else {
+        stdout_line("bloodfs ${core.BUILD_VERSION} (Blood ${core.BLOOD_VERSION}) · profile=${core.profile_name(cfg.profile)} · region=$region_name · http://${cfg.host}:${cfg.port} · data=$data_label · format=${core.DATA_FORMAT_VERSION}\n")
+    }
+    if cfg.ui {
+        if cfg.log_format != "json" {
+            stdout_line("web ui: http://${cfg.host}:${cfg.ui_port} (disable with --no-ui or BLOODFS_UI=off)\n")
+        }
+    }
+    if cfg.host == "0.0.0.0" {
+        stdout_line("warning: listening on 0.0.0.0 — BloodFS is for local development and CI only; do not expose it to untrusted networks\n")
+    }
+    if cfg.access_key == DEFAULT_ACCESS_KEY && cfg.secret_key == DEFAULT_SECRET_KEY {
+        stdout_line("warning: using the documented development credentials (bloodfs / bloodfs-dev-secret)\n")
+    }
+
+    let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex<ServerState>(move st)
+    let opts: platform.Options = platform.Options { max_body: cfg.max_body, max_head: cfg.max_head, max_headers: cfg.max_headers }
+    let ok: bool = if cfg.ui {
+        serve_with_ui(cfg.clone(), move shared, listener, signals, opts)
+    } else {
+        let r: bool = provide { S3Handler(cfg.clone(), shared) } {
+            platform.serve_service(listener, signals, opts)
+        }
+        std.sync.Shared.release_mutex(move shared)
+        r
+    }
+    signals.close() ?? ()
+    std.sys.Net.close_quiet(move listener)
+    if ok {
+        stdout_line("bloodfs: stopped\n")
+        0
+    } else {
+        std.sys.Stdio.eprintln("bloodfs: server stopped with an error")
+        1
+    }
+}

@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// HTML escaping helpers and the server-rendered console page shell (internal surface).
+/// The page is a static semantic skeleton in an editorial monochrome style; the embedded app.js
+/// fills dynamic data over /api/* using DOM APIs only. Every dynamic value interpolated here goes
+/// through html_escape/attr_escape.
+namespace bloodfs
+
+/// Escapes text for HTML element bodies and attribute values: & < > " '.
+pub fn html_escape(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Escapes a value for a quoted HTML attribute (single or double quotes).
+pub fn attr_escape(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else if b == '\n' {
+            out.push_str("&#10;")
+        } else if b == '\r' {
+            out.push_str("&#13;")
+        } else if b == '\t' {
+            out.push_str("&#9;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Base64 SHA-256 of the inline theme bootstrap script, used for the CSP `script-src` hash.
+pub fn theme_script_hash() -> str {
+    core.base64_encode(core.sha256_raw(std.bytes.of_str(THEME_SCRIPT)))
+}
+
+/// Content-Security-Policy for the console HTML document. Only the inline theme script is allowed
+/// by hash; everything else is same-origin (no CDNs, no inline styles, no inline handlers).
+pub fn ui_page_csp() -> str {
+    "default-src 'none'; script-src 'self' 'sha256-${theme_script_hash()}'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}
+
+/// CSP for asset and API responses (nothing may be loaded or framed).
+pub fn ui_plain_csp() -> str {
+    "default-src 'none'; frame-ancestors 'none'; sandbox"
+}
+
+/// Renders the console HTML shell with server-side branding, profile, region and versions.
+pub fn render_app_page(cfg: Config) -> str {
+    let version: str = html_escape(core.BUILD_VERSION)
+    let blood: str = html_escape(core.BLOOD_VERSION)
+    let profile: str = html_escape(core.profile_name(cfg.profile))
+    let region_name: str = html_escape(core.effective_region(cfg.profile, cfg.signing_region))
+    let api_port: str = "${cfg.port}"
+    let ui_port: str = "${cfg.ui_port}"
+    let page: str = PAGE_TEMPLATE.replace("{{THEME_SCRIPT}}", THEME_SCRIPT.clone())
+    let page2: str = page.replace("{{VERSION}}", version)
+    let page3: str = page2.replace("{{BLOOD}}", blood)
+    let page4: str = page3.replace("{{PROFILE}}", profile)
+    let page5: str = page4.replace("{{REGION}}", region_name)
+    let page6: str = page5.replace("{{API_PORT}}", api_port)
+    page6.replace("{{UI_PORT}}", ui_port)
+}
+
+/// Minimal standalone 404 page for unknown non-API paths.
+pub fn render_not_found_page() -> str {
+    r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>404 — bloodfs console</title>
+<style>
+body{margin:0;min-height:100vh;background:#000;color:#fff;font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;padding:36px}
+@media (prefers-color-scheme:light){body{background:#f4f4f1;color:#0b0b0b}}
+main{max-width:720px;border-top:1px solid rgba(128,128,128,.4);border-bottom:1px solid rgba(128,128,128,.4);padding:28px 0}
+.k{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:10px;letter-spacing:.16em;text-transform:uppercase;opacity:.6;margin:0 0 16px}
+h1{margin:0 0 16px;font-size:clamp(44px,7vw,84px);font-weight:500;line-height:.92;letter-spacing:-.055em}
+p{margin:0 0 10px;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12px;line-height:1.6;max-width:70ch}
+a{color:inherit;text-underline-offset:3px}
+code{font-family:inherit;border-bottom:1px solid currentColor}
+</style>
+</head>
+<body>
+<main>
+<p class="k">404 / NOT FOUND</p>
+<h1>Nothing here.</h1>
+<p>That path does not exist on the bloodfs console. The console lives at <a href="/">/</a>.</p>
+<p>The S3/R2 API is served on its own port, not here — open <code>Keys &amp; Snippets</code> in the console for the endpoint URL.</p>
+</main>
+</body>
+</html>
+"##
+}
+
+const PAGE_TEMPLATE: str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>bloodfs · local S3/R2 console</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<script>{{THEME_SCRIPT}}</script>
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+
+<header class="masthead">
+  <div class="topline">
+    <div class="band-inner topline-inner">
+      <div class="brand">
+        <a class="wordmark" href="/">bloodfs</a>
+        <span class="wordmark-meta" id="brand-version">v{{VERSION}} / BLOOD {{BLOOD}}</span>
+      </div>
+      <div class="topline-controls">
+        <div class="control-inline">
+          <label class="micro" for="preview-key">Preview as key</label>
+          <select class="input select-inline" id="preview-key">
+            <option value="full">Configured key (full access)</option>
+            <option value="anon">Anonymous (no credentials)</option>
+          </select>
+        </div>
+        <div class="theme-switch" role="group" aria-label="Color theme">
+          <button type="button" class="theme-btn" data-theme-choice="system" aria-pressed="true">SYSTEM</button>
+          <span class="theme-slash" aria-hidden="true">/</span>
+          <button type="button" class="theme-btn" data-theme-choice="light" aria-pressed="false">LIGHT</button>
+          <span class="theme-slash" aria-hidden="true">/</span>
+          <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="false">DARK</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="band-inner hero">
+    <div class="hero-main">
+      <p class="kicker">S3 / R2 EMULATOR FOR THE BLOOD LANGUAGE</p>
+      <h1 class="headline">Local objects.</h1>
+    </div>
+    <div class="hero-side">
+      <p class="descriptor">S3 &amp; R2 COMPATIBLE · LOCAL DEVELOPMENT &amp; CI ONLY</p>
+      <dl class="hero-meta">
+        <div class="hero-row"><dt class="micro">Endpoint</dt><dd id="hero-endpoint">http://127.0.0.1:{{API_PORT}}</dd></div>
+        <div class="hero-row"><dt class="micro">Profile</dt><dd id="hero-profile">{{PROFILE}}</dd></div>
+        <div class="hero-row"><dt class="micro">Region</dt><dd id="hero-region">{{REGION}}</dd></div>
+        <div class="hero-row"><dt class="micro">Version</dt><dd>v{{VERSION}} / blood {{BLOOD}}</dd></div>
+        <div class="hero-row"><dt class="micro">Data</dt><dd id="hero-data">memory</dd></div>
+      </dl>
+    </div>
+  </div>
+</header>
+
+<div class="notice" id="anon-banner" role="region" aria-label="Anonymous key preview" hidden>
+  <div class="band-inner notice-inner">
+    <div class="notice-head">
+      <span class="tag tag-solid">Preview</span>
+      <span class="notice-title">Anonymous key (no credentials) — read-only policy simulation</span>
+      <button type="button" class="link-action" id="anon-copy">Copy response</button>
+    </div>
+    <p class="notice-text">Choosing this option does not change how bloodfs authenticates requests. Real S3 clients that send no <code class="inline-code">Authorization</code> header and no presigned query parameters receive the response below on the API port. The request ID and <code class="inline-code">Date</code> vary per request.</p>
+    <p class="notice-text" id="anon-context"></p>
+    <pre class="code-block wrap" tabindex="0" aria-label="Simulated anonymous request and response"><code id="anon-code"></code></pre>
+  </div>
+</div>
+
+<nav class="index-nav" aria-label="Console sections">
+  <div class="band-inner">
+    <div class="index-nav-inner" role="tablist" aria-label="Console sections" id="tabs">
+      <button type="button" class="tab" role="tab" id="tab-browse" data-tab="browse" aria-selected="true" aria-controls="panel-browse" tabindex="0"><span class="tab-num" aria-hidden="true">[1]</span>Buckets &amp; Objects</button>
+      <button type="button" class="tab" role="tab" id="tab-keys" data-tab="keys" aria-selected="false" aria-controls="panel-keys" tabindex="-1"><span class="tab-num" aria-hidden="true">[2]</span>Keys &amp; Snippets</button>
+      <button type="button" class="tab" role="tab" id="tab-settings" data-tab="settings" aria-selected="false" aria-controls="panel-settings" tabindex="-1"><span class="tab-num" aria-hidden="true">[3]</span>Bucket Settings</button>
+      <button type="button" class="tab" role="tab" id="tab-logs" data-tab="logs" aria-selected="false" aria-controls="panel-logs" tabindex="-1"><span class="tab-num" aria-hidden="true">[4]</span>Live Request Log <span class="tab-count" id="log-tab-count" hidden>0</span></button>
+    </div>
+  </div>
+</nav>
+
+<main id="main" tabindex="-1">
+  <noscript>
+    <div class="empty">
+      <p class="empty-title">JavaScript is required for the interactive console</p>
+      <p>The bloodfs S3/R2 API on port {{API_PORT}} works without JavaScript. Enable JavaScript to browse buckets, edit CORS rules and watch the live request log.</p>
+    </div>
+  </noscript>
+
+  <!-- ============================== [1] Buckets & Objects ============================== -->
+  <section id="panel-browse" class="tab-panel" role="tabpanel" aria-labelledby="tab-browse" tabindex="0">
+    <div class="browse-grid">
+      <aside class="browse-index" aria-labelledby="buckets-heading">
+        <h2 class="section-label" id="buckets-heading"><span class="idx">01</span>Buckets <span class="count" id="bucket-count">0</span></h2>
+        <form id="create-bucket-form" class="stack mt-12" novalidate>
+          <div class="field">
+            <label for="new-bucket-name">New bucket name</label>
+            <div class="input-row">
+              <input class="input mono" id="new-bucket-name" name="name" type="text" autocomplete="off" spellcheck="false" placeholder="my-bucket" aria-describedby="new-bucket-hint new-bucket-error">
+              <button class="btn btn-primary" type="submit">Create</button>
+            </div>
+          </div>
+          <p class="hint" id="new-bucket-hint">3–63 characters: lowercase letters, digits, dots and hyphens. Must start and end with a letter or digit.</p>
+          <p class="form-error" id="new-bucket-error" role="alert" hidden></p>
+        </form>
+        <ul class="bucket-list" id="bucket-list" aria-label="Buckets"></ul>
+        <div class="empty mt-12" id="bucket-empty" hidden>
+          <p class="empty-title">No buckets yet</p>
+          <p>Create a bucket above, or with the AWS CLI: <code class="inline-code">aws --endpoint-url http://127.0.0.1:{{API_PORT}} s3 mb s3://my-bucket</code></p>
+        </div>
+      </aside>
+
+      <div class="browse-main object-card" id="object-card" aria-labelledby="objects-heading">
+        <div class="block-head">
+          <h2 class="section-label" id="objects-heading"><span class="idx">02</span>Objects <span class="tag" id="object-bucket-label" hidden></span></h2>
+          <div class="btn-group" id="objects-toolbar" hidden>
+            <button type="button" class="btn btn-secondary btn-sm" id="objects-refresh">Refresh</button>
+          </div>
+        </div>
+        <div id="browse-empty" class="empty">
+          <p class="empty-title">Select or create a bucket</p>
+          <p>Pick a bucket in the index to browse its objects, upload files and preview small text or image objects.</p>
+        </div>
+        <div id="browse-content" hidden>
+          <div class="toolbar">
+            <nav class="breadcrumbs" id="breadcrumbs" aria-label="Object prefix"></nav>
+            <div class="toolbar-spacer"></div>
+          </div>
+          <form id="prefix-form" class="toolbar toolbar-wrap" novalidate>
+            <div class="field field-grow">
+              <label for="prefix-input">Prefix filter (folders end with “/”)</label>
+              <input class="input mono" id="prefix-input" type="text" autocomplete="off" spellcheck="false" placeholder="e.g. logs/2026/">
+            </div>
+            <button class="btn btn-secondary" type="submit">Browse prefix</button>
+            <label class="check" for="flat-toggle"><input type="checkbox" id="flat-toggle"> Flat view (ignore “/” folders)</label>
+          </form>
+          <div class="action-row">
+            <div class="field">
+              <label for="upload-input">Upload files to this prefix</label>
+              <input class="input" id="upload-input" type="file" multiple aria-describedby="upload-status">
+            </div>
+            <span class="hint" id="upload-status" role="status" aria-live="polite"></span>
+          </div>
+          <details class="fold">
+            <summary>New text object</summary>
+            <form id="new-object-form" class="stack" novalidate>
+              <div class="field">
+                <label for="new-object-key">Key</label>
+                <input class="input mono" id="new-object-key" type="text" autocomplete="off" spellcheck="false" placeholder="notes/hello.txt">
+              </div>
+              <div class="field">
+                <label for="new-object-body">Content (stored as text/plain; charset=utf-8)</label>
+                <textarea class="input mono" id="new-object-body" rows="4" spellcheck="false" placeholder="Hello from bloodfs"></textarea>
+              </div>
+              <div class="row-between">
+                <button class="btn btn-primary" type="submit">Create object</button>
+                <span class="form-error" id="new-object-error" role="alert"></span>
+              </div>
+            </form>
+          </details>
+          <p class="micro" id="objects-summary" aria-live="polite">Loading objects…</p>
+          <div class="table-wrap" id="objects-table">
+            <table class="table">
+              <caption class="sr-only" id="objects-caption">Objects</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col" class="num">Size</th>
+                  <th scope="col" class="col-opt">Last modified</th>
+                  <th scope="col" class="col-opt">ETag</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="objects-body"></tbody>
+            </table>
+          </div>
+          <div class="empty" id="objects-empty" hidden>
+            <p class="empty-title">Nothing here yet</p>
+            <p>Upload a file, create a text object, or change the prefix filter.</p>
+          </div>
+          <p class="micro" id="objects-truncated" hidden>Showing the first 2,000 entries — narrow the prefix to see the rest.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================== [2] Keys & Snippets ============================== -->
+  <section id="panel-keys" class="tab-panel" role="tabpanel" aria-labelledby="tab-keys" tabindex="0" hidden>
+    <div class="rule-grid cols-2">
+      <article class="cell" aria-labelledby="endpoint-heading">
+        <h2 class="section-label" id="endpoint-heading"><span class="idx">01</span>Endpoint</h2>
+        <p class="hint">Point any S3-compatible client at this URL using path-style addressing. The API port speaks only standard S3/R2; this console is a separate internal listener.</p>
+        <div class="copy-row">
+          <code class="value" id="endpoint-value">http://127.0.0.1:{{API_PORT}}</code>
+          <button class="btn btn-secondary btn-sm" type="button" id="copy-endpoint">Copy</button>
+        </div>
+        <dl class="meta-grid" id="endpoint-meta"></dl>
+      </article>
+      <article class="cell" aria-labelledby="creds-heading">
+        <h2 class="section-label" id="creds-heading"><span class="idx">02</span>Credentials</h2>
+        <p class="hint">Configured through <code class="inline-code">--access-key</code> / <code class="inline-code">--secret-key</code> or <code class="inline-code">BLOODFS_ACCESS_KEY</code> / <code class="inline-code">BLOODFS_SECRET_KEY</code>. Both values are masked until you reveal them; the console is an unauthenticated admin surface, so never expose its port publicly.</p>
+        <div class="cred-row">
+          <div class="cred">
+            <span class="cred-label" id="access-key-label">Access key</span>
+            <code class="value" id="access-key-value" aria-labelledby="access-key-label">••••••••••••</code>
+            <div class="btn-group">
+              <button class="link-action" type="button" id="toggle-access" aria-pressed="false">Reveal</button>
+              <button class="link-action" type="button" id="copy-access">Copy</button>
+            </div>
+          </div>
+          <div class="cred">
+            <span class="cred-label" id="secret-key-label">Secret key</span>
+            <code class="value" id="secret-key-value" aria-labelledby="secret-key-label">••••••••••••</code>
+            <div class="btn-group">
+              <button class="link-action" type="button" id="toggle-secret" aria-pressed="false">Reveal</button>
+              <button class="link-action" type="button" id="copy-secret">Copy</button>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <article class="block" aria-labelledby="presign-heading">
+      <div class="block-head">
+        <h2 class="section-label" id="presign-heading"><span class="idx">03</span>Presigned URL generator</h2>
+      </div>
+      <p class="hint">Signs a temporary URL locally with AWS Signature Version 4 (S3 variant) — the link lets a client download (GET) or upload (PUT) that single object without credentials until it expires. Expiry is clamped to 1–604800 seconds (7 days).</p>
+      <form id="presign-form" class="toolbar toolbar-wrap mt-16" novalidate>
+        <div class="field">
+          <label for="presign-bucket">Bucket</label>
+          <select class="input" id="presign-bucket"></select>
+        </div>
+        <div class="field field-grow">
+          <label for="presign-key">Object key</label>
+          <input class="input mono" id="presign-key" type="text" autocomplete="off" spellcheck="false" placeholder="hello.txt">
+        </div>
+        <div class="field">
+          <label for="presign-method">Method</label>
+          <select class="input" id="presign-method">
+            <option value="GET">GET (download)</option>
+            <option value="PUT">PUT (upload)</option>
+          </select>
+        </div>
+        <div class="field field-narrow">
+          <label for="presign-expires">Expires (seconds)</label>
+          <input class="input" id="presign-expires" type="number" min="1" max="604800" step="1" value="300" inputmode="numeric">
+        </div>
+        <button class="btn btn-primary" type="submit">Generate URL</button>
+      </form>
+      <p class="form-error mt-12" id="presign-error" role="alert" hidden></p>
+      <div id="presign-result" class="presign-result" hidden>
+        <div class="snippet-head">
+          <h3>Presigned <span id="presign-result-method">GET</span> URL</h3>
+          <div class="btn-group">
+            <button class="btn btn-secondary btn-sm" type="button" id="presign-copy">Copy URL</button>
+            <a class="btn btn-secondary btn-sm" id="presign-open" href="#" target="_blank" rel="noopener noreferrer" hidden>Open in new tab</a>
+          </div>
+        </div>
+        <textarea class="input mono url-field" id="presign-url" readonly rows="3" aria-label="Generated presigned URL" spellcheck="false"></textarea>
+        <p class="micro mt-12" id="presign-meta"></p>
+      </div>
+    </article>
+
+    <section class="block" aria-labelledby="snippets-heading">
+      <div class="block-head">
+        <h2 class="section-label" id="snippets-heading"><span class="idx">04</span>Snippets</h2>
+      </div>
+      <p class="hint">Copy-ready client configuration generated from the current endpoint, profile and credentials.</p>
+      <div id="snippets-list" class="snippet-list"></div>
+    </section>
+  </section>
+
+  <!-- ============================== [3] Bucket Settings ============================== -->
+  <section id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+    <div class="rule-grid cols-2">
+      <article class="cell" aria-labelledby="profile-heading">
+        <h2 class="section-label" id="profile-heading"><span class="idx">01</span>Profile &amp; limits</h2>
+        <div id="profile-summary"></div>
+        <dl class="meta-grid" id="limits-list"></dl>
+      </article>
+      <article class="cell" aria-labelledby="bucket-info-heading">
+        <h2 class="section-label" id="bucket-info-heading"><span class="idx">02</span>Bucket</h2>
+        <div class="field">
+          <label for="settings-bucket-select">Bucket to manage</label>
+          <select class="input" id="settings-bucket-select"></select>
+        </div>
+        <div id="settings-bucket-empty" class="empty mt-16" hidden>
+          <p class="empty-title">Nothing to configure yet</p>
+          <p>Create a bucket in <strong>Buckets &amp; Objects</strong> to edit its CORS rules or delete it here.</p>
+        </div>
+        <div id="settings-bucket-info" class="mt-16" hidden>
+          <dl class="meta-grid" id="bucket-meta"></dl>
+        </div>
+      </article>
+    </div>
+
+    <article class="block" aria-labelledby="cors-heading">
+      <div class="block-head">
+        <h2 class="section-label" id="cors-heading"><span class="idx">03</span>CORS rules</h2>
+        <div class="btn-group">
+          <button class="btn btn-secondary btn-sm" type="button" id="cors-reload">Reload</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="cors-delete">Delete CORS</button>
+          <button class="btn btn-primary btn-sm" type="button" id="cors-save">Save CORS</button>
+        </div>
+      </div>
+      <div id="cors-card-body">
+        <p class="hint">CORS rules let browser apps call the S3 API on port {{API_PORT}} directly from another origin. Saved rules apply immediately to <code class="inline-code">OPTIONS</code> preflights and <code class="inline-code">Access-Control-*</code> response headers for the selected bucket.</p>
+        <div id="cors-none-bucket" class="empty mt-16" hidden>
+          <p class="empty-title">No bucket selected</p>
+          <p>Create or select a bucket to view and edit its CORS rules.</p>
+        </div>
+        <div id="cors-editor" class="cors-editor" hidden>
+          <div class="cors-toolbar">
+            <label class="micro" for="cors-json">CORS configuration / JSON</label>
+            <span class="micro" id="cors-dirty" hidden>Unsaved changes — choose Save CORS</span>
+          </div>
+          <textarea class="input mono cors-textarea" id="cors-json" rows="14" spellcheck="false" autocomplete="off" aria-describedby="cors-help-text cors-error"></textarea>
+          <p class="form-error mt-12" id="cors-error" role="alert" hidden></p>
+          <p class="hint mt-12" id="cors-help-text">Edit the JSON document directly. Each rule needs <code class="inline-code">allowedOrigins</code> and <code class="inline-code">allowedMethods</code> (GET, PUT, POST, DELETE, HEAD); <code class="inline-code">id</code>, <code class="inline-code">allowedHeaders</code>, <code class="inline-code">exposeHeaders</code> and <code class="inline-code">maxAgeSeconds</code> are optional. Up to 100 rules.</p>
+          <details class="fold cors-help">
+            <summary>Example rule</summary>
+            <pre class="code-block">{
+  "rules": [
+    {
+      "id": "web-app",
+      "allowedOrigins": ["http://localhost:3000"],
+      "allowedMethods": ["GET", "PUT"],
+      "allowedHeaders": ["*"],
+      "exposeHeaders": ["ETag"],
+      "maxAgeSeconds": 3000
+    }
+  ]
+}</pre>
+          </details>
+        </div>
+      </div>
+    </article>
+
+    <article class="block" aria-labelledby="danger-heading">
+      <div class="block-head">
+        <h2 class="section-label danger-zone-title" id="danger-heading"><span class="idx">04</span>Danger zone</h2>
+      </div>
+      <p class="hint">Deleting a bucket permanently removes it and its CORS configuration. Only empty buckets can be deleted — remove every object and abort any multipart uploads first.</p>
+      <div id="delete-bucket-block" hidden>
+        <button class="btn btn-danger" type="button" id="delete-bucket-start">Delete bucket…</button>
+        <div id="delete-bucket-confirm" class="confirm-box" hidden>
+          <p>Permanently delete bucket <strong id="delete-bucket-name" class="mono"></strong>? This cannot be undone.</p>
+          <div class="btn-group">
+            <button class="btn btn-danger" type="button" id="delete-bucket-confirm-btn">Yes, delete bucket</button>
+            <button class="btn btn-secondary" type="button" id="delete-bucket-cancel">Cancel</button>
+          </div>
+        </div>
+        <p class="form-error" id="delete-bucket-error" role="alert" hidden></p>
+      </div>
+      <p class="hint" id="delete-bucket-none" hidden>There is no bucket selected.</p>
+    </article>
+  </section>
+
+  <!-- ============================== [4] Live Request Log ============================== -->
+  <section id="panel-logs" class="tab-panel" role="tabpanel" aria-labelledby="tab-logs" tabindex="0" hidden>
+    <div class="stats" aria-label="Server request counters">
+      <div class="stat"><span class="stat-label">Requests</span><span class="stat-value" id="stat-requests">0</span></div>
+      <div class="stat"><span class="stat-label">Bytes in</span><span class="stat-value" id="stat-bytes-in">0 B</span></div>
+      <div class="stat"><span class="stat-label">Bytes out</span><span class="stat-value" id="stat-bytes-out">0 B</span></div>
+      <div class="stat"><span class="stat-label">Buffered rows</span><span class="stat-value" id="stat-rows">0</span></div>
+      <div class="stat"><span class="stat-label">Started</span><span class="stat-value stat-value-sm" id="stat-started">—</span></div>
+    </div>
+    <article class="block" aria-labelledby="log-heading">
+      <div class="block-head">
+        <h2 class="section-label" id="log-heading"><span class="idx">01</span>Live request log</h2>
+        <div class="btn-group">
+          <span class="poll-status" id="log-status"><span class="dot" aria-hidden="true"></span> Connecting…</span>
+          <button class="btn btn-secondary btn-sm" type="button" id="log-pause" aria-pressed="false">Pause</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="log-clear">Clear view</button>
+        </div>
+      </div>
+      <p class="hint">S3 API requests on port {{API_PORT}}, newest first. The console polls <code class="inline-code">/api/logs</code> once per second and keeps the latest 1,000 rows in memory; the server keeps a 1,000-entry ring. Console requests are not logged here.</p>
+      <p class="sr-only" id="log-live" aria-live="polite" role="status"></p>
+      <div class="table-wrap mt-16" id="log-table-wrap" hidden>
+        <table class="table log-table" id="log-table">
+          <caption class="sr-only">Live S3 request log, newest first</caption>
+          <thead>
+            <tr>
+              <th scope="col" class="num">Seq</th>
+              <th scope="col">Time</th>
+              <th scope="col">Method</th>
+              <th scope="col">Path</th>
+              <th scope="col" class="num">Status</th>
+              <th scope="col" class="num">Bytes</th>
+              <th scope="col" class="num">ms</th>
+              <th scope="col">Request ID</th>
+              <th scope="col">Error</th>
+            </tr>
+          </thead>
+          <tbody id="log-body"></tbody>
+        </table>
+      </div>
+      <div class="empty mt-16" id="log-empty">
+        <p class="empty-title">No S3 requests yet</p>
+        <p>Point a client at the API port — for example <code class="inline-code">aws --endpoint-url http://127.0.0.1:{{API_PORT}} s3 ls</code> — and requests appear here within a second.</p>
+      </div>
+    </article>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="band-inner">
+    <div class="footer-mark" aria-hidden="true">bloodfs</div>
+    <div class="footer-meta">
+      <p class="footer-legal">BloodFS — local development &amp; CI only · not affiliated with Anomaly, AWS or Cloudflare</p>
+      <p class="footer-fine">v{{VERSION}} / Blood {{BLOOD}} / Profile {{PROFILE}} / Region {{REGION}} / Console {{UI_PORT}}</p>
+    </div>
+  </div>
+</footer>
+
+<dialog class="obj-dialog" id="object-dialog" aria-labelledby="object-dialog-title">
+  <div class="obj-dialog-inner">
+    <div class="obj-dialog-head">
+      <h2 id="object-dialog-title">Object</h2>
+      <div class="btn-group">
+        <a class="btn btn-secondary btn-sm" id="object-download" href="#" download>Download</a>
+        <button type="button" class="btn btn-secondary btn-sm" id="object-close" aria-label="Close object details">Close</button>
+      </div>
+    </div>
+    <div class="obj-dialog-body" id="object-dialog-body"></div>
+  </div>
+</dialog>
+
+<div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+</body>
+</html>
+"##

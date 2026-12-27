@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Data model shared by the storage engine, the S3 API layer and the on-disk metadata index.
+/// All timestamps are Unix epoch seconds (UTC).
+namespace core
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Pair {
+    pub name: str
+    pub value: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CorsRule {
+    pub id: str
+    pub allowed_origins: Vec<str>
+    pub allowed_methods: Vec<str>
+    pub allowed_headers: Vec<str>
+    pub expose_headers: Vec<str>
+    /// -1 when MaxAgeSeconds is absent.
+    pub max_age_seconds: i64
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct BucketMeta {
+    pub name: str
+    pub created_at: i64
+    pub cors: Vec<CorsRule>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PartChecksum {
+    pub part_number: u64
+    pub alg: str
+    pub value: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ObjectMeta {
+    pub bucket: str
+    pub key: str
+    pub size: u64
+    /// Hex digest without surrounding quotes. Multipart objects use `<md5>-<parts>`.
+    pub etag: str
+    pub content_type: str
+    pub last_modified: i64
+    /// Stored system headers (`cache-control`, `content-disposition`, `content-encoding`,
+    /// `content-language`, `expires`, `x-amz-website-redirect-location`).
+    pub headers: Vec<Pair>
+    /// User metadata names without the `x-amz-meta-` prefix (lower-case), values as sent.
+    pub user_meta: Vec<Pair>
+    /// Flexible checksum values keyed by algorithm name (`CRC64NVME`, `CRC32`, ...).
+    pub checksums: Vec<Pair>
+    /// `FULL_OBJECT`, `COMPOSITE`, or empty when no checksum was recorded.
+    pub checksum_type: str
+    pub storage_class: str
+    /// Zero for single-PUT objects; part count for completed multipart objects.
+    pub part_count: u64
+    pub part_sizes: Vec<u64>
+    pub part_checksums: Vec<PartChecksum>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PartMeta {
+    pub part_number: u64
+    pub size: u64
+    pub etag: str
+    pub last_modified: i64
+    pub checksums: Vec<Pair>
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UploadMeta {
+    pub upload_id: str
+    pub bucket: str
+    pub key: str
+    pub initiated: i64
+    pub content_type: str
+    pub headers: Vec<Pair>
+    pub user_meta: Vec<Pair>
+    /// Requested checksum algorithm (`CRC64NVME`, ...) or empty.
+    pub checksum_algorithm: str
+    /// Requested checksum type (`FULL_OBJECT`/`COMPOSITE`) or empty.
+    pub checksum_type: str
+    pub storage_class: str
+    pub parts: Vec<PartMeta>
+}
+
+/// The complete mutable metadata state persisted in `index.json` (internal format).
+@derive(std.Json, std.Eq, std.Show)
+pub struct DataState {
+    pub buckets: Vec<BucketMeta>
+    pub objects: Vec<ObjectMeta>
+    pub uploads: Vec<UploadMeta>
+}
+
+/// Contents of `format.json`, the stable commit point of a data directory.
+@derive(std.Json, std.Eq, std.Show)
+pub struct FormatFile {
+    pub format_version: u64
+    pub product: str
+    pub created_with: str
+}
+
+pub fn empty_state() -> DataState {
+    DataState { buckets: [], objects: [], uploads: [] }
+}
+
+pub fn pair_get(pairs: Vec<Pair>, name: str) -> Option<str> {
+    for p in pairs {
+        if p.name == name { return .Some(p.value.clone()) }
+    }
+    .None
+}
+
+pub fn pair_set(mut pairs: Vec<Pair>, name: str, value: str) {
+    for p in mut pairs {
+        if p.name == name {
+            p.value = value.clone()
+            return ()
+        }
+    }
+    pairs.push(Pair { name: name.clone(), value: value.clone() })
+}

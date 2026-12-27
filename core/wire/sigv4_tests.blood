@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace core
+
+priv fn tv_headers() -> Vec<Header> {
+    [
+        Header { name: "host", value: "localhost:9000" },
+        Header { name: "range", value: "bytes=0-9" },
+        Header { name: "x-amz-content-sha256", value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
+        Header { name: "x-amz-date", value: "20260101T000000Z" },
+    ]
+}
+
+test "sigv4 vector V1: header auth canonical request and signature" {
+    let secret: str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+    let headers: Vec<Header> = tv_headers()
+    let signed: Vec<str> = ["host", "range", "x-amz-content-sha256", "x-amz-date"]
+    let cquery: str = canonical_query_string("", false)
+    assert cquery == ""
+    let creq: str = canonical_request("GET", "/mybucket/dir/hello%20world.txt", cquery, headers, signed, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    let expected_creq: str = "GET\n/mybucket/dir/hello%20world.txt\n\nhost:localhost:9000\nrange:bytes=0-9\nx-amz-content-sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nx-amz-date:20260101T000000Z\n\nhost;range;x-amz-content-sha256;x-amz-date\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert creq == expected_creq
+    assert sha256_hex(std.bytes.of_str(creq)) == "15733aa724aa99f30ca5c31660d76b92df5d8dbc3cbaf0794edd1ca6ea729f85"
+    let sts: str = string_to_sign("20260101T000000Z", "20260101/us-east-1/s3/aws4_request", creq)
+    let sig: str = signature_hex(secret, "20260101", "us-east-1", "s3", sts)
+    assert sig == "fbf4db923e3bbc9fec69cd7f792a1e184ac80b5538c09e6ba81ea17ae4294159"
+    let auth = parse_authorization("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=$sig")
+    if auth is .Some(a) {
+        assert a.access_key == "AKIAIOSFODNN7EXAMPLE" && a.date == "20260101" && a.region_name == "us-east-1" && a.service == "s3"
+        assert a.signed_headers.len() == 4 && a.signed_headers[0] == "host" && a.signed_headers[3] == "x-amz-date"
+        let expected: str = expected_signature(secret, a, "GET", "/mybucket/dir/hello%20world.txt", "", headers, "20260101T000000Z", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        assert signatures_match(expected, a.signature)
+    } else {
+        assert false
+    }
+}
+
+test "sigv4 vector V2: unsigned payload literal is signed" {
+    let secret: str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+    let headers: Vec<Header> = [
+        Header { name: "host", value: "localhost:9000" },
+        Header { name: "range", value: "bytes=0-9" },
+        Header { name: "x-amz-content-sha256", value: "UNSIGNED-PAYLOAD" },
+        Header { name: "x-amz-date", value: "20260101T000000Z" },
+    ]
+    let signed: Vec<str> = ["host", "range", "x-amz-content-sha256", "x-amz-date"]
+    let creq: str = canonical_request("GET", "/mybucket/dir/hello%20world.txt", "", headers, signed, "UNSIGNED-PAYLOAD")
+    assert sha256_hex(std.bytes.of_str(creq)) == "8e662ad289a1278167013ef142729cdf5b4ef178d0c1acfd0bcfdbe5b82a30f2"
+    let sts: str = string_to_sign("20260101T000000Z", "20260101/us-east-1/s3/aws4_request", creq)
+    assert signature_hex(secret, "20260101", "us-east-1", "s3", sts) == "468fb4590a03f0c2de5c622ac56e77a7c3079ce90f07d27ed5dda1e16c15db85"
+}
+
+test "sigv4 vector V3: presigned GET" {
+    let secret: str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+    let raw_query: str = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20260101%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20260101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=4b2ea43365d3807d5511b4e2024bb31bb778498b2ed2458d3c2cf1f5e6404736"
+    let p = parse_presign_query(raw_query)
+    if p is .Some(x) {
+        assert x.access_key == "AKIAIOSFODNN7EXAMPLE" && x.date == "20260101" && x.region_name == "us-east-1" && x.service == "s3"
+        assert x.amz_date == "20260101T000000Z" && x.expires == 900
+        assert x.signed_headers.len() == 1 && x.signed_headers[0] == "host"
+        let headers: Vec<Header> = [Header { name: "host", value: "localhost:9000" }]
+        let expected: str = expected_presign_signature(secret, x, "GET", "/mybucket/dir/hello%20world.txt", raw_query, headers)
+        assert expected == "4b2ea43365d3807d5511b4e2024bb31bb778498b2ed2458d3c2cf1f5e6404736"
+        assert signatures_match(expected, x.signature)
+    } else {
+        assert false
+    }
+}
+
+test "sigv4 vector V4: query canonicalization sorts encoded pairs" {
+    let secret: str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+    let cquery: str = canonical_query_string("list-type=2&prefix=a%20b%2F&encoding-type=url", false)
+    assert cquery == "encoding-type=url&list-type=2&prefix=a%20b%2F"
+    let headers: Vec<Header> = [
+        Header { name: "host", value: "localhost:9000" },
+        Header { name: "x-amz-content-sha256", value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
+        Header { name: "x-amz-date", value: "20260101T000000Z" },
+    ]
+    let signed: Vec<str> = ["host", "x-amz-content-sha256", "x-amz-date"]
+    let creq: str = canonical_request("GET", "/mybucket", cquery, headers, signed, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    let sts: str = string_to_sign("20260101T000000Z", "20260101/us-east-1/s3/aws4_request", creq)
+    assert signature_hex(secret, "20260101", "us-east-1", "s3", sts) == "51a67d820d37e0c979dcb0ae1858f81850f7cc154f0c40ea382d514f3f717583"
+}
+
+test "sigv4 header parsing rejects malformed values" {
+    assert parse_authorization("AWS4-HMAC-SHA256 Credential=AK/20260101/us-east-1/s3/aws4_request") == .None
+    assert parse_authorization("AWS AKIA:signature") == .None
+    assert parse_presign_query("X-Amz-Algorithm=AWS4-HMAC-SHA256") == .None
+    assert parse_presign_query("X-Amz-Expires=0") == .None
+    assert canonical_query_string("uploads", false) == "uploads="
+    assert normalized_join_test() == "host:localhost:9000"
+}
+
+priv fn normalized_join_test() -> str {
+    let hs: Vec<Header> = [
+        Header { name: "host", value: "  localhost:9000  " },
+        Header { name: "x-multi", value: "a   b" },
+        Header { name: "x-multi", value: "c" },
+    ]
+    assert header_join_values(hs, "x-multi") == "a b,c"
+    canonical_headers(hs, ["host"]).trim().clone()
+}

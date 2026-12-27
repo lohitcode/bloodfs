@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// BloodFS storage engine (formatVersion 1).
+///
+/// Metadata lives in in-memory maps mirrored to `<root>/index.json` (atomic write on every
+/// mutation). Payload bytes are plain files under `<root>/objects/...` and `<root>/uploads/...`.
+/// With `root == ""` (BLOODFS_DATA_DIR=memory) payloads live in `mem_blobs` and nothing touches
+/// the filesystem. The on-disk layout is internal; `<root>/format.json` is the stable commit point.
+namespace store
+
+pub struct Store {
+    pub root: str
+    pub buckets: Map<str, core.BucketMeta>
+    pub objects: Map<str, core.ObjectMeta>
+    pub uploads: Map<str, core.UploadMeta>
+    pub mem_blobs: Map<str, Vec<u8>>
+}
+
+pub fn memory() -> Store {
+    Store {
+        root: "",
+        buckets: Map.new<str, core.BucketMeta>(),
+        objects: Map.new<str, core.ObjectMeta>(),
+        uploads: Map.new<str, core.UploadMeta>(),
+        mem_blobs: Map.new<str, Vec<u8>>(),
+    }
+}
+
+priv fn new_empty(root: str) -> Store {
+    Store {
+        root: root.clone(),
+        buckets: Map.new<str, core.BucketMeta>(),
+        objects: Map.new<str, core.ObjectMeta>(),
+        uploads: Map.new<str, core.UploadMeta>(),
+        mem_blobs: Map.new<str, Vec<u8>>(),
+    }
+}
+
+/// Opens (or initializes) a data directory. Missing files start an empty store.
+pub fn open(root: str) -> Store needs { std.sys.Fs } {
+    let s: Store = new_empty(root.clone())
+    if root.is_empty() { return s }
+    let _ = try { std.sys.Fs.make_dir_all(root)?; true } catch { _ => false }
+    let format_path: str = "${root}/format.json"
+    let has_format: bool = try { std.sys.Fs.exists(format_path)? } catch { _ => false }
+    if !has_format {
+        let ff: core.FormatFile = core.FormatFile { format_version: core.DATA_FORMAT_VERSION, product: "bloodfs", created_with: core.BUILD_VERSION }
+        let _ = try { std.sys.Fs.write(format_path, std.bytes.of_str(std.json.encode(ff)))?; true } catch { _ => false }
+    }
+    let index_path: str = "${root}/index.json"
+    try {
+        let text: str = std.sys.Fs.read_text(index_path)?
+        let st: core.DataState = std.json.decode<core.DataState>(text)?
+        for b in st.buckets {
+            s.buckets.insert(b.name.clone(), b.clone())
+        }
+        for o in st.objects {
+            let id: str = object_id(o.bucket.clone(), o.key.clone())
+            s.objects.insert(id, o.clone())
+        }
+        for u in st.uploads {
+            let id: str = upload_id(u.bucket.clone(), u.upload_id.clone())
+            s.uploads.insert(id, u.clone())
+        }
+    } catch {
+        _ => ()
+    }
+    s
+}
+
+/// Composite map ids. Bucket names never contain `/`, so `bucket + "/" + rest` is unambiguous.
+pub fn object_id(bucket: str, key: str) -> str { "$bucket/$key" }
+pub fn upload_id(bucket: str, upload_id: str) -> str { "$bucket/$upload_id" }
+
+pub fn persist(s: Store) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() { return true }
+    let st: core.DataState = core.DataState { buckets: s.buckets.values(), objects: s.objects.values(), uploads: s.uploads.values() }
+    let json: str = std.json.encode(st)
+    try {
+        std.sys.Fs.write("${s.root}/index.json", std.bytes.of_str(json))?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+// ---- payload blobs ---------------------------------------------------------
+
+pub fn blob_slot_object(bucket: str, key: str) -> str {
+    let h: str = core.sha256_hex(std.bytes.of_str(key))
+    let a: str = h[0..2].clone()
+    let b: str = h[2..4].clone()
+    "objects/$bucket/$a/$b/$h"
+}
+
+pub fn blob_slot_part(bucket: str, upload_id: str, part_number: u64) -> str {
+    "uploads/$bucket/$upload_id/part-${part_number}.part"
+}
+
+fn blob_write(mut s: Store, slot: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() {
+        s.mem_blobs.insert(slot.clone(), bytes.clone())
+        return true
+    }
+    let path: str = "${s.root}/$slot"
+    let dir: str = std.path.parent(path) ?? s.root.clone()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(path, bytes)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+fn blob_read(s: Store, slot: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if s.root.is_empty() {
+        if s.mem_blobs.lookup(slot) is .Some(b) { return .Some(b.clone()) }
+        return .None
+    }
+    try {
+        .Some(std.sys.Fs.read("${s.root}/$slot")?)
+    } catch {
+        _ => .None
+    }
+}
+
+fn blob_delete(mut s: Store, slot: str) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() {
+        if s.mem_blobs.remove(slot) is .Some(_) { return true }
+        return false
+    }
+    try {
+        std.sys.Fs.remove("${s.root}/$slot")?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+// ---- buckets ---------------------------------------------------------------
+
+pub fn create_bucket(mut s: Store, name: str, now: i64) -> bool needs { std.sys.Fs } {
+    if s.buckets.contains(name) { return false }
+    s.buckets.insert(name.clone(), core.BucketMeta { name: name.clone(), created_at: now, cors: [] })
+    persist(s)
+}
+
+pub fn bucket_exists(s: Store, name: str) -> bool {
+    s.buckets.contains(name)
+}
+
+pub fn get_bucket(s: Store, name: str) -> Option<core.BucketMeta> {
+    if s.buckets.lookup(name) is .Some(b) { return .Some(b.clone()) }
+    .None
+}
+
+pub fn list_buckets(s: Store) -> Vec<core.BucketMeta> {
+    let names: Vec<str> = s.buckets.keys()
+    names.sort()
+    let out: Vec<core.BucketMeta> = []
+    for n in names {
+        if s.buckets.lookup(n) is .Some(b) { out.push(b.clone()) }
+    }
+    out
+}
+
+/// 0 = deleted, 1 = no such bucket, 2 = not empty.
+pub fn delete_bucket(mut s: Store, name: str) -> u8 needs { std.sys.Fs } {
+    if !s.buckets.contains(name) { return 1 }
+    let has_objects: bool = any_key_prefix(s.objects.keys(), "$name/")
+    let has_uploads: bool = any_key_prefix(s.uploads.keys(), "$name/")
+    if has_objects || has_uploads { return 2 }
+    s.buckets.remove(name)
+    let ok: bool = persist(s)
+    if ok { 0 } else { 1 }
+}
+
+priv fn any_key_prefix(keys: Vec<str>, prefix: str) -> bool {
+    for k in keys {
+        if k.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Number of objects and in-progress multipart uploads in a bucket (diagnostics/tests).
+pub fn bucket_object_count(s: Store, bucket: str) -> u64 {
+    let n: u64 = 0
+    for k in s.objects.keys() {
+        if k.starts_with("$bucket/") { n += 1 }
+    }
+    n
+}
+
+pub fn set_bucket_cors(mut s: Store, bucket: str, rules: Vec<core.CorsRule>) -> bool needs { std.sys.Fs } {
+    if s.buckets.lookup(bucket) is .Some(b) {
+        let updated: core.BucketMeta = core.BucketMeta { name: b.name.clone(), created_at: b.created_at.clone(), cors: rules.clone() }
+        s.buckets.insert(bucket.clone(), updated)
+        return persist(s)
+    }
+    false
+}
+
+pub fn get_bucket_cors(s: Store, bucket: str) -> Option<Vec<core.CorsRule>> {
+    if s.buckets.lookup(bucket) is .Some(b) {
+        return .Some(b.cors.clone())
+    }
+    .None
+}
+
+pub fn delete_bucket_cors(mut s: Store, bucket: str) -> bool needs { std.sys.Fs } {
+    if s.buckets.lookup(bucket) is .Some(b) {
+        let updated: core.BucketMeta = core.BucketMeta { name: b.name.clone(), created_at: b.created_at.clone(), cors: [] }
+        s.buckets.insert(bucket.clone(), updated)
+        return persist(s)
+    }
+    false
+}
+
+// ---- objects ---------------------------------------------------------------
+
+pub fn get_object(s: Store, bucket: str, key: str) -> Option<core.ObjectMeta> {
+    if s.objects.lookup(object_id(bucket, key)) is .Some(o) { return .Some(o.clone()) }
+    .None
+}
+
+/// Writes the payload blob first (atomic durable write), then updates metadata and persists the
+/// index. Returns false only when the blob or index could not be written.
+pub fn put_object(mut s: Store, bucket: str, meta: core.ObjectMeta, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let slot: str = blob_slot_object(bucket, meta.key.clone())
+    if !blob_write(mut s, slot, bytes) { return false }
+    let id: str = object_id(bucket, meta.key.clone())
+    s.objects.insert(id, meta.clone())
+    persist(s)
+}
+
+pub fn read_object_bytes(s: Store, bucket: str, key: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    blob_read(s, blob_slot_object(bucket, key))
+}
+
+/// Removes metadata first, then the payload blob. Returns true when an object existed.
+pub fn delete_object(mut s: Store, bucket: str, key: str) -> bool needs { std.sys.Fs } {
+    let id: str = object_id(bucket, key)
+    if s.objects.remove(id) is .Some(_) {
+        let _ = persist(s)
+        let _ = blob_delete(mut s, blob_slot_object(bucket, key))
+        return true
+    }
+    false
+}
+
+/// Objects in a bucket whose key starts with `prefix`, sorted bytewise by key.
+pub fn list_entries(s: Store, bucket: str, prefix: str) -> Vec<core.ListEntry> {
+    let bp: str = "$bucket/"
+    let keys: Vec<str> = []
+    for (id, o) in s.objects.entries() {
+        if id.starts_with(bp) {
+            let key: str = id[bp.len()..id.len()].clone()
+            if key.starts_with(prefix) {
+                keys.push(key)
+            }
+        }
+    }
+    keys.sort()
+    let out: Vec<core.ListEntry> = []
+    for k in keys {
+        if s.objects.lookup(object_id(bucket, k.clone())) is .Some(o) {
+            out.push(core.ListEntry {
+                key: o.key.clone(),
+                size: o.size,
+                etag: o.etag.clone(),
+                last_modified: o.last_modified,
+                storage_class: o.storage_class.clone(),
+            })
+        }
+    }
+    out
+}
+
+// ---- multipart uploads -----------------------------------------------------
+
+pub fn create_upload(mut s: Store, upload: core.UploadMeta) -> bool needs { std.sys.Fs } {
+    let id: str = upload_id(upload.bucket.clone(), upload.upload_id.clone())
+    s.uploads.insert(id, upload.clone())
+    persist(s)
+}
+
+pub fn get_upload(s: Store, bucket: str, upload_id_value: str) -> Option<core.UploadMeta> {
+    if s.uploads.lookup(upload_id(bucket, upload_id_value)) is .Some(u) { return .Some(u.clone()) }
+    .None
+}
+
+pub fn list_uploads(s: Store, bucket: str) -> Vec<core.UploadMeta> {
+    let bp: str = "$bucket/"
+    let out: Vec<core.UploadMeta> = []
+    for (id, u) in s.uploads.entries() {
+        if id.starts_with(bp) { out.push(u.clone()) }
+    }
+    out
+}
+
+/// Stores a part blob and metadata. Uploading the same part number replaces the previous part.
+pub fn put_part(mut s: Store, bucket: str, upload_id_value: str, part: core.PartMeta, bytes: Vec<u8>) -> bool needs { std.sys.Fs } {
+    let id: str = upload_id(bucket, upload_id_value)
+    if s.uploads.lookup(id) is .Some(u) {
+        let slot: str = blob_slot_part(bucket, upload_id_value, part.part_number)
+        if !blob_write(mut s, slot, bytes) { return false }
+        let parts: Vec<core.PartMeta> = []
+        let replaced: bool = false
+        for p in u.parts {
+            if p.part_number == part.part_number {
+                parts.push(part.clone())
+                replaced = true
+            } else {
+                parts.push(p.clone())
+            }
+        }
+        if !replaced { parts.push(part.clone()) }
+        parts.sort_by { (a: core.PartMeta, b: core.PartMeta) -> Ordering => a.part_number.cmp(b.part_number) }
+        let updated: core.UploadMeta = core.UploadMeta {
+            upload_id: u.upload_id.clone(), bucket: u.bucket.clone(), key: u.key.clone(), initiated: u.initiated,
+            content_type: u.content_type.clone(), headers: u.headers.clone(), user_meta: u.user_meta.clone(),
+            checksum_algorithm: u.checksum_algorithm.clone(), checksum_type: u.checksum_type.clone(),
+            storage_class: u.storage_class.clone(), parts,
+        }
+        s.uploads.insert(id, updated)
+        return persist(s)
+    }
+    false
+}
+
+pub fn read_part_bytes(s: Store, bucket: str, upload_id_value: str, part_number: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    blob_read(s, blob_slot_part(bucket, upload_id_value, part_number))
+}
+
+/// Removes an upload and all of its part blobs (used by AbortMultipartUpload and after a
+/// successful CompleteMultipartUpload).
+pub fn drop_upload(mut s: Store, bucket: str, upload_id_value: str) -> bool needs { std.sys.Fs } {
+    let id: str = upload_id(bucket, upload_id_value)
+    if s.uploads.remove(id) is .Some(u) {
+        for p in u.parts {
+            let _ = blob_delete(mut s, blob_slot_part(bucket, upload_id_value, p.part_number))
+        }
+        let _ = persist(s)
+        return true
+    }
+    false
+}

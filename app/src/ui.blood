@@ -1,0 +1,1110 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Optional unified web console on its own listener (`cfg.host`:`cfg.ui_port`, default
+/// 127.0.0.1:9001; binds `0.0.0.0` when `BLOODFS_HOST=0.0.0.0`, as inside the Docker image where
+/// operators publish the port loopback-only, e.g. `-p 127.0.0.1:9001:9001`).
+///
+/// Internal admin surface (never part of the public contract): a server-rendered HTML shell plus
+/// same-origin JSON endpoints under /api/*. Every write goes through the same `store` calls as the
+/// S3 data plane under the shared server-state mutex, so there is no second source of truth.
+namespace bloodfs
+
+/// Largest object body previewed inline by `GET /api/object` (bytes).
+pub const UI_PREVIEW_MAX: u64 = 65536
+/// Upper bound on objects + common prefixes returned by `GET /api/objects` in one response.
+pub const UI_MAX_LIST_ITEMS: u64 = 2000
+/// Presigned URL expiry bounds accepted by `GET /api/presign` (seconds).
+pub const UI_PRESIGN_MIN_EXPIRES: u64 = 1
+pub const UI_PRESIGN_MAX_EXPIRES: u64 = 604800
+pub const UI_PRESIGN_DEFAULT_EXPIRES: u64 = 300
+
+// ---------------------------------------------------------------- public entry points
+
+/// Opens the console listener on the same host as the API (`cfg.host`; `127.0.0.1` by default,
+/// `0.0.0.0` when `BLOODFS_HOST=0.0.0.0`, e.g. inside the Docker image where the port is published
+/// loopback-only by the operator with `-p 127.0.0.1:9001:9001`) at `cfg.ui_port`. Returns None when
+/// the port is taken or cannot be bound.
+pub fn open_ui_listener(cfg: Config) -> Option<std.os.Fd> needs { std.sys.Net } {
+    try {
+        .Some(platform.listen(ui_bind_host(cfg.clone()), cfg.ui_port)?)
+    } catch {
+        _ => .None
+    }
+}
+
+/// Host interface the console listener binds: the same host as the API (`cfg.host`), so loopback
+/// by default and `0.0.0.0` inside Docker where operators publish the UI port to loopback only.
+pub fn ui_bind_host(cfg: Config) -> str {
+    cfg.host.clone()
+}
+
+/// Serves the console on `listener` until the surrounding task scope is cancelled (the sibling S3
+/// server loop exiting ends the scope). Borrows `listener` (the caller keeps ownership and closes
+/// it); returns 0 when the loop stopped cleanly and 1 on a listener/server error.
+///
+/// `needs` is deliberately the narrow capability set instead of `std.sys.Host`: this function is
+/// meant to run inside a `fork` worker, and resolving the `Host` bundle in a worker makes the
+/// build reach `std.sys.EnvSys`, which is not a `shareable extern service` (`worker_violation`).
+pub fn serve_ui(cfg: Config, move state: std.sync.Shared<std.sync.Mutex<ServerState>>, listener: std.os.Fd) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    let opts: platform.Options = platform.Options {
+        max_body: cfg.max_body,
+        max_head: cfg.max_head,
+        max_headers: cfg.max_headers,
+    }
+    let ok: bool = provide { UiHandler(cfg.clone(), move state) } {
+        platform.serve_until_cancelled(listener, opts)
+    }
+    if ok { 0 } else { 1 }
+}
+
+/// Capability-carrying console handler layer. Provided inside `serve_ui`; it shares the same
+/// `ServerState` handle as `S3Handler`, so the UI sees live buckets, objects and the request log.
+layer UiHandler(cfg: Config, move shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>): platform.Handler needs { std.sys.Fs, std.sys.Clock } {
+    fn check_head(method: str, target: str, header_block: str) -> bool {
+        true
+    }
+
+    fn handle(method: str, target: str, header_block: str, body: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let now: i64 = now_secs()
+        let resp: Resp = ui_route(cfg.clone(), shared_box, method.clone(), target.clone(), header_block.clone(), body, now)
+        write_ui_response(mut tx, resp, date, close, method == "HEAD")
+    }
+}
+
+// ---------------------------------------------------------------- JSON shapes (internal API)
+
+@derive(std.Json)
+pub struct UiErrorBody {
+    pub error: str
+}
+
+@derive(std.Json)
+pub struct UiOk {
+    pub ok: bool,
+}
+
+@derive(std.Json)
+pub struct UiStateResponse {
+    pub product: str,
+    pub version: str,
+    pub blood: str,
+    pub compatibilityLine: str,
+    pub dataFormat: u64,
+    pub profile: str,
+    pub r#region: str,
+    pub host: str,
+    pub apiPort: u16,
+    pub uiPort: u16,
+    pub endpoint: str,
+    pub memory: bool,
+    pub dataDir: str,
+    pub dataMode: str,
+    pub accessKey: str,
+    pub secretKey: str,
+    pub maxBody: u64,
+    pub metadataLimit: u64,
+    pub presignMaxExpires: u64,
+    pub skewSeconds: i64,
+    pub previewLimit: u64,
+    pub keyMaxBytes: u64,
+    pub presignExpiredCode: str,
+    pub bucketCount: u64,
+    pub objectCount: u64,
+    pub objectBytes: u64,
+    pub requests: u64,
+    pub bytesIn: u64,
+    pub bytesOut: u64,
+    pub startedAt: str,
+    pub startedAtEpoch: i64,
+}
+
+@derive(std.Json)
+pub struct UiBucketItem {
+    pub name: str,
+    pub createdAt: str,
+    pub createdEpoch: i64,
+    pub objects: u64,
+    pub size: u64,
+    pub corsRules: u64,
+}
+
+@derive(std.Json)
+pub struct UiBucketsResponse {
+    pub buckets: Vec<UiBucketItem>,
+}
+
+@derive(std.Json)
+pub struct UiBucketMutation {
+    pub ok: bool,
+    pub name: str,
+}
+
+@derive(std.Json)
+pub struct UiObjectItem {
+    pub key: str,
+    pub size: u64,
+    pub etag: str,
+    pub lastModified: str,
+    pub lastModifiedEpoch: i64,
+    pub storageClass: str,
+}
+
+@derive(std.Json)
+pub struct UiObjectsResponse {
+    pub bucket: str,
+    pub prefix: str,
+    pub delimiter: str,
+    pub prefixes: Vec<str>,
+    pub objects: Vec<UiObjectItem>,
+    pub truncated: bool,
+}
+
+@derive(std.Json)
+pub struct UiPreview {
+    pub kind: str,
+    pub contentType: str,
+    pub text: str,
+    pub base64: str,
+}
+
+@derive(std.Json)
+pub struct UiObjectDetail {
+    pub bucket: str,
+    pub key: str,
+    pub size: u64,
+    pub etag: str,
+    pub contentType: str,
+    pub lastModified: str,
+    pub lastModifiedEpoch: i64,
+    pub storageClass: str,
+    pub partCount: u64,
+    pub checksumType: str,
+    pub headers: Vec<core.Pair>,
+    pub userMeta: Vec<core.Pair>,
+    pub checksums: Vec<core.Pair>,
+    pub preview: Option<UiPreview>,
+    pub previewLimit: u64,
+}
+
+@derive(std.Json)
+pub struct UiPutResponse {
+    pub ok: bool,
+    pub bucket: str,
+    pub key: str,
+    pub etag: str,
+    pub size: u64,
+}
+
+@derive(std.Json)
+pub struct UiDeleteResponse {
+    pub ok: bool,
+    pub deleted: bool,
+}
+
+/// One CORS rule as exchanged with the console (camelCase; `maxAgeSeconds` -1 means "not set").
+@derive(std.Json)
+pub struct UiCorsRuleIn {
+    pub id: str = ""
+    pub allowedOrigins: Vec<str> = []
+    pub allowedMethods: Vec<str> = []
+    pub allowedHeaders: Vec<str> = []
+    pub exposeHeaders: Vec<str> = []
+    pub maxAgeSeconds: i64 = -1
+}
+
+@derive(std.Json)
+pub struct UiCorsPayload {
+    pub rules: Vec<UiCorsRuleIn> = []
+}
+
+@derive(std.Json)
+pub struct UiCorsResponse {
+    pub bucket: str,
+    pub rules: Vec<UiCorsRuleIn>,
+}
+
+@derive(std.Json)
+pub struct UiCorsSaved {
+    pub ok: bool,
+    pub rules: Vec<UiCorsRuleIn>,
+}
+
+@derive(std.Json)
+pub struct UiLogsResponse {
+    pub latestSeq: u64,
+    pub entries: Vec<LogEntry>,
+    pub requests: u64,
+    pub bytesIn: u64,
+    pub bytesOut: u64,
+    pub startedAt: str,
+    pub startedAtEpoch: i64,
+    pub ringCapacity: u64,
+    pub gap: bool,
+}
+
+@derive(std.Json)
+pub struct UiPresignResponse {
+    pub url: str,
+    pub method: str,
+    pub bucket: str,
+    pub key: str,
+    pub host: str,
+    pub expires: u64,
+    pub expiresAt: str,
+}
+
+// ---------------------------------------------------------------- response plumbing
+
+fn ui_with_header(move r: Resp, name: str, value: str) -> Resp {
+    r.headers.push(hdr(name, value))
+    r
+}
+
+fn ui_reason(status: u16) -> str {
+    match status {
+        200 => "OK"
+        201 => "Created"
+        204 => "No Content"
+        304 => "Not Modified"
+        400 => "Bad Request"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        409 => "Conflict"
+        411 => "Length Required"
+        413 => "Content Too Large"
+        415 => "Unsupported Media Type"
+        500 => "Internal Server Error"
+        _ => "OK"
+    }
+}
+
+fn ui_bodyless(status: u16) -> bool {
+    status == 204 || status == 304 || (status >= 100 && status < 200)
+}
+
+/// Writes the full HTTP/1.1 response for a console request into `tx` (the pkg/http handler buffer).
+/// Adds baseline security headers (nosniff, no-referrer, frame denial, no-store) and a restrictive
+/// default CSP when the response does not carry its own.
+fn write_ui_response(mut tx: std.bytes.Bytes, r: Resp, date: [u8], close: bool, is_head: bool) {
+    tx.push_str("HTTP/1.1 ${r.status} ${ui_reason(r.status)}\r\n")
+    tx.push_bytes(date)
+    tx.push_str("Server: bloodfs\r\n")
+    tx.push_str("X-Content-Type-Options: nosniff\r\n")
+    tx.push_str("Referrer-Policy: no-referrer\r\n")
+    tx.push_str("X-Frame-Options: DENY\r\n")
+    tx.push_str("Cache-Control: no-store\r\n")
+    let has_csp: bool = false
+    let has_ct: bool = false
+    for h in r.headers {
+        let lower: str = core.ascii_lower(h.name.clone())
+        if lower == "content-length" || lower == "connection" || lower == "date" || lower == "server" || lower == "x-content-type-options" || lower == "referrer-policy" || lower == "x-frame-options" || lower == "cache-control" {
+            continue
+        }
+        if lower == "content-security-policy" { has_csp = true }
+        if lower == "content-type" { has_ct = true }
+        tx.push_str("${h.name}: ${h.value}\r\n")
+    }
+    if !has_csp {
+        tx.push_str("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n")
+    }
+    let empty_body: bool = ui_bodyless(r.status)
+    if !empty_body {
+        if !has_ct { tx.push_str("Content-Type: application/octet-stream\r\n") }
+        tx.push_str("Content-Length: ${r.body.len()}\r\n")
+    }
+    if close { tx.push_str("Connection: close\r\n") }
+    tx.push_str("\r\n")
+    if !is_head && !empty_body && r.body.len() > 0 {
+        tx.push_bytes(r.body.view_of())
+    }
+}
+
+fn ui_html(status: u16, html: str) -> Resp {
+    let r: Resp = resp_bytes(status, "text/html; charset=utf-8".clone(), std.bytes.of_str(html))
+    ui_with_header(move r, "Content-Security-Policy".clone(), ui_page_csp())
+}
+
+fn ui_text_error(status: u16, message: str) -> Resp {
+    let r: Resp = resp_text(status, message.clone())
+    ui_with_header(move r, "Content-Security-Policy".clone(), ui_plain_csp())
+}
+
+fn ui_asset(content_type: str, content: str) -> Resp {
+    let r: Resp = resp_bytes(200, content_type, std.bytes.of_str(content))
+    ui_with_header(move r, "Content-Security-Policy".clone(), ui_plain_csp())
+}
+
+fn ui_json<T: std.Json>(status: u16, value: T) -> Resp {
+    let r: Resp = resp_bytes(status, "application/json; charset=utf-8".clone(), std.bytes.of_str(std.json.encode(value)))
+    ui_with_header(move r, "Content-Security-Policy".clone(), ui_plain_csp())
+}
+
+pub fn ui_json_error(status: u16, message: str) -> Resp {
+    ui_json(status, UiErrorBody { error: message.clone() })
+}
+
+fn ui_method_not_allowed(allowed: str, is_api: bool) -> Resp {
+    let r: Resp = if is_api {
+        ui_json_error(405, "method not allowed (allowed: $allowed)".clone())
+    } else {
+        ui_text_error(405, "Method not allowed (allowed: $allowed)".clone())
+    }
+    ui_with_header(move r, "Allow".clone(), allowed)
+}
+
+// ---------------------------------------------------------------- request guards
+
+/// Fail-free substring search: byte offset of the first `needle` in `s`, or None.
+pub fn ui_find(s: str, needle: str) -> Option<u64> {
+    try { .Some(s.find(needle)?) } catch { _ => .None }
+}
+
+/// Hostname part of a Host header value, lower-cased (IPv6 literals keep their brackets).
+pub fn ui_host_name(host: str) -> str {
+    let h: str = core.ascii_lower(host.trim())
+    if h.starts_with("[") {
+        if ui_find(h.clone(), "]".clone()) is .Some(close) {
+            return h[0..close + 1].clone()
+        }
+        return h.clone()
+    }
+    if ui_find(h.clone(), ":".clone()) is .Some(colon) {
+        return h[0..colon].clone()
+    }
+    h
+}
+
+/// Host-header allowlist against DNS rebinding: loopback names are always accepted, the configured
+/// API host is accepted when it is a concrete name, and `0.0.0.0` (explicitly exposed) allows any.
+pub fn ui_host_allowed(cfg: Config, host: str) -> bool {
+    let name: str = ui_host_name(host.clone())
+    if name.is_empty() { return cfg.host == "0.0.0.0" }
+    if name == "127.0.0.1" || name == "localhost" || name == "[::1]" || name == "::1" { return true }
+    if cfg.host == "0.0.0.0" { return true }
+    name == core.ascii_lower(cfg.host.trim())
+}
+
+/// CSRF guard for state-changing console requests: a browser Origin must match the Host, and
+/// Sec-Fetch-Site may not be cross-site. Requests without Origin (curl, same-origin fetches that
+/// omit it) pass.
+pub fn ui_same_origin(headers: Vec<core.Header>, host: str) -> bool {
+    let sfs: str = core.ascii_lower(core.header_get(headers.clone(), "sec-fetch-site") ?? "")
+    if sfs == "cross-site" { return false }
+    let origin: str = core.header_get(headers, "origin") ?? ""
+    if origin.is_empty() { return true }
+    core.ascii_lower(origin.trim()) == "http://${core.ascii_lower(host.trim())}"
+}
+
+// ---------------------------------------------------------------- route entry
+
+fn ui_route(cfg: Config, shared_box: view std.sync.Shared<std.sync.Mutex<ServerState>>, method: str, target: str, header_block: str, body: [u8], now: i64) -> Resp needs { std.sys.Fs, std.sys.Clock } {
+    let headers: Vec<core.Header> = parse_header_lines(header_block.clone())
+    let (raw_path, raw_query) = core.split_target(target.clone())
+    let host: str = core.header_get(headers.clone(), "host") ?? ""
+    if !ui_host_allowed(cfg.clone(), host.clone()) {
+        return ui_text_error(403, "Forbidden: Host header is not allowed for the BloodFS console.")
+    }
+    if method == "POST" || method == "PUT" || method == "DELETE" || method == "PATCH" {
+        if !ui_same_origin(headers.clone(), host.clone()) {
+            return ui_json_error(403, "Forbidden: cross-origin state-changing requests are rejected by the console.".clone())
+        }
+    }
+
+    // Static console shell and embedded assets.
+    if raw_path == "/" || raw_path == "/index.html" {
+        if method == "GET" || method == "HEAD" { return ui_html(200, render_app_page(cfg.clone())) }
+        return ui_method_not_allowed("GET, HEAD".clone(), false)
+    }
+    if raw_path == "/assets/app.css" {
+        if method == "GET" || method == "HEAD" { return ui_asset("text/css; charset=utf-8".clone(), APP_CSS.clone()) }
+        return ui_method_not_allowed("GET, HEAD".clone(), false)
+    }
+    if raw_path == "/assets/app.js" {
+        if method == "GET" || method == "HEAD" { return ui_asset("text/javascript; charset=utf-8".clone(), APP_JS.clone()) }
+        return ui_method_not_allowed("GET, HEAD".clone(), false)
+    }
+    if raw_path == "/assets/favicon.svg" {
+        if method == "GET" || method == "HEAD" { return ui_asset("image/svg+xml".clone(), FAVICON_SVG.clone()) }
+        return ui_method_not_allowed("GET, HEAD".clone(), false)
+    }
+    if raw_path == "/favicon.ico" {
+        if method == "GET" || method == "HEAD" { return resp_empty(204) }
+        return ui_method_not_allowed("GET, HEAD".clone(), false)
+    }
+
+    if raw_path.starts_with("/api/") {
+        if method == "HEAD" { return ui_method_not_allowed("GET".clone(), true) }
+        return std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st => ui_api_locked(cfg.clone(), mut st, method.clone(), raw_path.clone(), raw_query.clone(), body, now) })
+    }
+
+    ui_html(404, render_not_found_page())
+}
+
+/// Handles one /api/* request while the shared server-state mutex is held.
+fn ui_api_locked(cfg: Config, mut st: ServerState, method: str, path: str, query: str, body: [u8], now: i64) -> Resp needs { std.sys.Fs } {
+    if path == "/api/state" {
+        if method == "GET" { return ui_state(cfg, st) }
+        return ui_method_not_allowed("GET".clone(), true)
+    }
+    if path == "/api/buckets" {
+        if method == "GET" { return ui_buckets(st) }
+        if method == "POST" {
+            let name: str = core.query_get(query.clone(), "name") ?? ""
+            if name.is_empty() { return ui_json_error(400, "missing query parameter: name".clone()) }
+            return ui_create_bucket(mut st, name, now)
+        }
+        if method == "DELETE" {
+            let name: str = core.query_get(query.clone(), "name") ?? ""
+            if name.is_empty() { return ui_json_error(400, "missing query parameter: name".clone()) }
+            return ui_delete_bucket(mut st, name)
+        }
+        return ui_method_not_allowed("GET, POST, DELETE".clone(), true)
+    }
+    if path == "/api/objects" {
+        if method == "GET" { return ui_list_objects(st, query) }
+        return ui_method_not_allowed("GET".clone(), true)
+    }
+    if path == "/api/object" {
+        if method == "GET" { return ui_object_detail(mut st, query) }
+        if method == "PUT" { return ui_put_object(cfg, mut st, query, body, now) }
+        if method == "DELETE" { return ui_delete_object_api(mut st, query) }
+        return ui_method_not_allowed("GET, PUT, DELETE".clone(), true)
+    }
+    if path == "/api/download" {
+        if method == "GET" { return ui_download(mut st, query) }
+        return ui_method_not_allowed("GET".clone(), true)
+    }
+    if path == "/api/cors" {
+        if method == "GET" { return ui_cors_get(st, query) }
+        if method == "PUT" { return ui_cors_put(mut st, query, body) }
+        if method == "DELETE" { return ui_cors_delete(mut st, query) }
+        return ui_method_not_allowed("GET, PUT, DELETE".clone(), true)
+    }
+    if path == "/api/logs" {
+        if method == "GET" { return ui_logs(st, query) }
+        return ui_method_not_allowed("GET".clone(), true)
+    }
+    if path == "/api/presign" {
+        if method == "GET" { return ui_presign(cfg, query, now) }
+        return ui_method_not_allowed("GET".clone(), true)
+    }
+    ui_json_error(404, "unknown API route: $path".clone())
+}
+
+// ---------------------------------------------------------------- /api/state and /api/buckets
+
+/// Host clients should use to reach the API from this machine (`0.0.0.0` is not dialable).
+pub fn ui_endpoint_host(cfg: Config) -> str {
+    let h: str = cfg.host.trim().clone()
+    if h.is_empty() || h == "0.0.0.0" || h == "localhost" { return "127.0.0.1".clone() }
+    h
+}
+
+pub fn ui_client_endpoint(cfg: Config) -> str {
+    "http://${ui_endpoint_host(cfg.clone())}:${cfg.port}"
+}
+
+fn ui_count_objects(st: ServerState) -> (u64, u64) {
+    let count: u64 = 0
+    let bytes: u64 = 0
+    for (_, o) in st.store.objects.entries() {
+        count += 1
+        bytes += o.size
+    }
+    (count, bytes)
+}
+
+fn ui_state(cfg: Config, st: ServerState) -> Resp {
+    let (object_count, object_bytes) = ui_count_objects(st)
+    let expired_code: str = if cfg.profile is core.Profile.R2 { "ExpiredRequest".clone() } else { "AccessDenied".clone() }
+    let data_mode: str = if cfg.memory { "memory".clone() } else { "filesystem".clone() }
+    let data_dir: str = if cfg.memory { "memory".clone() } else { cfg.data_dir.clone() }
+    let info: UiStateResponse = UiStateResponse {
+        product: "bloodfs".clone(),
+        version: core.BUILD_VERSION.clone(),
+        blood: core.BLOOD_VERSION.clone(),
+        compatibilityLine: core.compatibility_line(),
+        dataFormat: core.DATA_FORMAT_VERSION,
+        profile: core.profile_name(cfg.profile),
+        r#region: core.effective_region(cfg.profile, cfg.signing_region.clone()),
+        host: ui_endpoint_host(cfg.clone()),
+        apiPort: cfg.port,
+        uiPort: cfg.ui_port,
+        endpoint: ui_client_endpoint(cfg.clone()),
+        memory: cfg.memory,
+        dataDir: data_dir,
+        dataMode: data_mode,
+        accessKey: cfg.access_key.clone(),
+        secretKey: cfg.secret_key.clone(),
+        maxBody: cfg.max_body,
+        metadataLimit: core.max_metadata_bytes(cfg.profile),
+        presignMaxExpires: core.presign_max_expires(cfg.profile),
+        skewSeconds: cfg.skew_seconds,
+        previewLimit: UI_PREVIEW_MAX,
+        keyMaxBytes: core.MAX_KEY_BYTES,
+        presignExpiredCode: expired_code,
+        bucketCount: store.list_buckets(st.store).len(),
+        objectCount: object_count,
+        objectBytes: object_bytes,
+        requests: st.requests,
+        bytesIn: st.bytesIn,
+        bytesOut: st.bytesOut,
+        startedAt: core.iso8601(st.startedAt),
+        startedAtEpoch: st.startedAt,
+    }
+    ui_json(200, info)
+}
+
+pub fn ui_vec_contains(items: Vec<str>, needle: str) -> bool {
+    for it in items {
+        if it == needle { return true }
+    }
+    false
+}
+
+fn ui_buckets(st: ServerState) -> Resp {
+    let count_map: Map<str, u64> = Map.new<str, u64>()
+    let size_map: Map<str, u64> = Map.new<str, u64>()
+    for (_, o) in st.store.objects.entries() {
+        let c: u64 = count_map.lookup(o.bucket.clone()) ?? 0
+        count_map.insert(o.bucket.clone(), c + 1)
+        let s: u64 = size_map.lookup(o.bucket.clone()) ?? 0
+        size_map.insert(o.bucket.clone(), s + o.size)
+    }
+    let rows: Vec<UiBucketItem> = []
+    for b in store.list_buckets(st.store) {
+        rows.push(UiBucketItem {
+            name: b.name.clone(),
+            createdAt: core.iso8601(b.created_at),
+            createdEpoch: b.created_at,
+            objects: count_map.lookup(b.name.clone()) ?? 0,
+            size: size_map.lookup(b.name.clone()) ?? 0,
+            corsRules: b.cors.len(),
+        })
+    }
+    ui_json(200, UiBucketsResponse { buckets: rows })
+}
+
+fn ui_create_bucket(mut st: ServerState, name: str, now: i64) -> Resp needs { std.sys.Fs } {
+    if !core.valid_bucket_name(name.clone()) {
+        return ui_json_error(400, "InvalidBucketName: bucket names must be 3–63 characters of lowercase letters, digits, dots and hyphens, and must start and end with a letter or digit.".clone())
+    }
+    if store.bucket_exists(st.store, name.clone()) {
+        return ui_json_error(409, "BucketAlreadyOwnedByYou: bucket \"$name\" already exists.".clone())
+    }
+    if !store.create_bucket(mut st.store, name.clone(), now) {
+        return ui_json_error(500, "InternalError: could not persist the new bucket.".clone())
+    }
+    ui_json(201, UiBucketMutation { ok: true, name: name.clone() })
+}
+
+fn ui_delete_bucket(mut st: ServerState, name: str) -> Resp needs { std.sys.Fs } {
+    let code: u8 = store.delete_bucket(mut st.store, name.clone())
+    if code == 0 {
+        return ui_json(200, UiBucketMutation { ok: true, name: name.clone() })
+    }
+    if code == 2 {
+        return ui_json_error(409, "BucketNotEmpty: the bucket you tried to delete is not empty.".clone())
+    }
+    ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+}
+
+// ---------------------------------------------------------------- /api/objects, /api/object, /api/download
+
+/// Lists a bucket for the console: folder-style browsing with `delimiter=/` or flat with an empty
+/// delimiter. Pure over the listing entries so it can be unit-tested.
+pub fn ui_shape_listing(entries: Vec<core.ListEntry>, prefix: str, delimiter: str) -> (Vec<str>, Vec<UiObjectItem>, bool) {
+    let prefixes: Vec<str> = []
+    let objects: Vec<UiObjectItem> = []
+    let truncated: bool = false
+    let seen: u64 = 0
+    for e in entries {
+        if seen >= UI_MAX_LIST_ITEMS { truncated = true; break }
+        let is_object: bool = true
+        if !delimiter.is_empty() && e.key.len() > prefix.len() {
+            let rest: str = e.key[prefix.len()..e.key.len()].clone()
+            if ui_find(rest.clone(), delimiter.clone()) is .Some(at) {
+                let cp: str = e.key[0..prefix.len() + at + delimiter.len()].clone()
+                is_object = false
+                if !ui_vec_contains(prefixes.clone(), cp.clone()) {
+                    prefixes.push(cp)
+                    seen += 1
+                }
+            }
+        }
+        if is_object {
+            objects.push(UiObjectItem {
+                key: e.key.clone(),
+                size: e.size,
+                etag: e.etag.clone(),
+                lastModified: core.iso8601(e.last_modified),
+                lastModifiedEpoch: e.last_modified,
+                storageClass: e.storage_class.clone(),
+            })
+            seen += 1
+        }
+    }
+    (prefixes, objects, truncated)
+}
+
+fn ui_list_objects(st: ServerState, query: str) -> Resp {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    if bucket.is_empty() { return ui_json_error(400, "missing query parameter: bucket".clone()) }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let prefix: str = core.query_get(query.clone(), "prefix") ?? ""
+    let delimiter: str = core.query_get(query.clone(), "delimiter") ?? ""
+    let entries: Vec<core.ListEntry> = store.list_entries(st.store, bucket.clone(), prefix.clone())
+    let (prefixes, objects, truncated) = ui_shape_listing(entries, prefix.clone(), delimiter.clone())
+    ui_json(200, UiObjectsResponse {
+        bucket: bucket.clone(),
+        prefix: prefix.clone(),
+        delimiter: delimiter.clone(),
+        prefixes: prefixes.clone(),
+        objects: objects.clone(),
+        truncated: truncated,
+    })
+}
+
+/// MIME type without parameters, lower-cased (`text/plain; charset=utf-8` -> `text/plain`).
+pub fn ui_mime_base(content_type: str) -> str {
+    let lower: str = core.ascii_lower(content_type.trim())
+    if ui_find(lower.clone(), ";".clone()) is .Some(at) {
+        return lower[0..at].trim().clone()
+    }
+    lower
+}
+
+/// Inline preview classification: "text", "image" or "" (no inline preview).
+pub fn ui_preview_kind(content_type: str) -> str {
+    let mime: str = ui_mime_base(content_type.clone())
+    if mime.starts_with("image/") {
+        if mime == "image/svg+xml" { return "text".clone() }
+        return "image".clone()
+    }
+    if mime.starts_with("text/") { return "text".clone() }
+    if mime == "application/json" || mime == "application/xml" || mime == "application/javascript" || mime == "application/x-javascript" || mime == "application/x-sh" || mime == "application/x-yaml" || mime == "application/yaml" || mime == "application/x-www-form-urlencoded" || mime == "application/toml" {
+        return "text".clone()
+    }
+    if mime.ends_with("+json") || mime.ends_with("+xml") { return "text".clone() }
+    "".clone()
+}
+
+fn ui_object_detail(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs } {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    let key: str = core.query_get(query.clone(), "key") ?? ""
+    if bucket.is_empty() || key.is_empty() {
+        return ui_json_error(400, "missing query parameter: bucket and key are required".clone())
+    }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let .Some(meta) = store.get_object(st.store, bucket.clone(), key.clone()) else {
+        return ui_json_error(404, "NoSuchKey: the specified key does not exist.".clone())
+    }
+    let preview: Option<UiPreview> = .None
+    if meta.size <= UI_PREVIEW_MAX {
+        let kind: str = ui_preview_kind(meta.content_type.clone())
+        if !kind.is_empty() {
+            if store.read_object_bytes(st.store, bucket.clone(), key.clone()) is .Some(bytes) {
+                if kind == "image" {
+                    preview = .Some(UiPreview {
+                        kind: "image".clone(),
+                        contentType: ui_mime_base(meta.content_type.clone()),
+                        text: "".clone(),
+                        base64: core.base64_encode(bytes.view_of()),
+                    })
+                } else {
+                    let decoded: Option<str> = try { .Some(std.bytes.to_str(bytes.view_of())?) } catch { _ => .None }
+                    if decoded is .Some(t) {
+                        preview = .Some(UiPreview {
+                            kind: "text".clone(),
+                            contentType: meta.content_type.clone(),
+                            text: t,
+                            base64: "".clone(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    let detail: UiObjectDetail = UiObjectDetail {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        size: meta.size,
+        etag: meta.etag.clone(),
+        contentType: meta.content_type.clone(),
+        lastModified: core.iso8601(meta.last_modified),
+        lastModifiedEpoch: meta.last_modified,
+        storageClass: meta.storage_class.clone(),
+        partCount: meta.part_count,
+        checksumType: meta.checksum_type.clone(),
+        headers: meta.headers.clone(),
+        userMeta: meta.user_meta.clone(),
+        checksums: meta.checksums.clone(),
+        preview: preview,
+        previewLimit: UI_PREVIEW_MAX,
+    }
+    ui_json(200, detail)
+}
+
+/// Strips control characters (header injection) and caps the stored Content-Type length.
+pub fn ui_clean_content_type(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    let bytes: Vec<u8> = std.bytes.of_str(raw)
+    let count: u64 = 0
+    for b in bytes {
+        if count >= 128 { break }
+        if b >= 0x20 && b != 0x7F {
+            out.push_byte(b)
+            count += 1
+        }
+    }
+    let cleaned: str = out.to_str() ?? "".clone()
+    let trimmed: str = cleaned.trim().clone()
+    if trimmed.is_empty() { "application/octet-stream".clone() } else { trimmed }
+}
+
+fn ui_put_object(cfg: Config, mut st: ServerState, query: str, body: [u8], now: i64) -> Resp needs { std.sys.Fs } {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    let key: str = core.query_get(query.clone(), "key") ?? ""
+    if bucket.is_empty() || key.is_empty() {
+        return ui_json_error(400, "missing query parameter: bucket and key are required".clone())
+    }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    if !core.valid_key(key.clone(), core.MAX_KEY_BYTES) {
+        return ui_json_error(400, "KeyTooLongError: object keys must be 1–1024 UTF-8 bytes.".clone())
+    }
+    if body.len() > cfg.max_body {
+        return ui_json_error(413, "EntityTooLarge: request body exceeds the configured limit of ${cfg.max_body} bytes.".clone())
+    }
+    let raw_ct: str = core.query_get(query.clone(), "content_type") ?? ""
+    let content_type: str = if raw_ct.trim().is_empty() {
+        "application/octet-stream".clone()
+    } else {
+        ui_clean_content_type(raw_ct.clone())
+    }
+    let meta: core.ObjectMeta = core.ObjectMeta {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        size: body.len(),
+        etag: core.md5_hex(body),
+        content_type: content_type.clone(),
+        last_modified: now,
+        headers: [],
+        user_meta: [],
+        checksums: [],
+        checksum_type: "".clone(),
+        storage_class: "STANDARD".clone(),
+        part_count: 0,
+        part_sizes: [],
+        part_checksums: [],
+    }
+    let etag: str = meta.etag.clone()
+    if !store.put_object(mut st.store, bucket.clone(), meta, copy_slice(body)) {
+        return ui_json_error(500, "InternalError: could not store the object.".clone())
+    }
+    ui_json(200, UiPutResponse { ok: true, bucket: bucket.clone(), key: key.clone(), etag: etag, size: body.len() })
+}
+
+fn ui_delete_object_api(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs } {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    let key: str = core.query_get(query.clone(), "key") ?? ""
+    if bucket.is_empty() || key.is_empty() {
+        return ui_json_error(400, "missing query parameter: bucket and key are required".clone())
+    }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let existed: bool = store.delete_object(mut st.store, bucket.clone(), key.clone())
+    ui_json(200, UiDeleteResponse { ok: true, deleted: existed })
+}
+
+/// `Content-Disposition: attachment` value for a download: ASCII fallback plus RFC 5987 UTF-8 name.
+pub fn ui_download_disposition(key: str) -> str {
+    let start: u64 = 0
+    for i in 0..key.len() {
+        if key.byte(i) == '/' { start = i + 1 }
+    }
+    let name: str = if start < key.len() { key[start..key.len()].clone() } else { "".clone() }
+    let final_name: str = if name.is_empty() { "download".clone() } else { name.clone() }
+    let fallback: str = ""
+    let bytes: Vec<u8> = std.bytes.of_str(final_name.clone())
+    let count: u64 = 0
+    for b in bytes {
+        if count >= 100 { break }
+        if b >= 0x20 && b < 0x7F && b != '"' && b != '\\' && b != ';' && b != '/' {
+            fallback.push_byte(b)
+        } else {
+            fallback.push_byte('_')
+        }
+        count += 1
+    }
+    let safe_fallback: str = if fallback.is_empty() { "download".clone() } else { fallback.clone() }
+    "attachment; filename=\"$safe_fallback\"; filename*=UTF-8''${core.percent_encode(final_name.clone(), true)}"
+}
+
+fn ui_download(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs } {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    let key: str = core.query_get(query.clone(), "key") ?? ""
+    if bucket.is_empty() || key.is_empty() {
+        return ui_json_error(400, "missing query parameter: bucket and key are required".clone())
+    }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let .Some(meta) = store.get_object(st.store, bucket.clone(), key.clone()) else {
+        return ui_json_error(404, "NoSuchKey: the specified key does not exist.".clone())
+    }
+    let .Some(bytes) = store.read_object_bytes(st.store, bucket.clone(), key.clone()) else {
+        return ui_json_error(404, "NoSuchKey: the object payload is missing from the store.".clone())
+    }
+    let ct: str = ui_clean_content_type(meta.content_type.clone())
+    let r: Resp = resp_bytes(200, ct, bytes)
+    let r2: Resp = ui_with_header(move r, "Content-Disposition".clone(), ui_download_disposition(key.clone()))
+    ui_with_header(move r2, "Content-Security-Policy".clone(), "default-src 'none'; frame-ancestors 'none'; sandbox".clone())
+}
+
+// ---------------------------------------------------------------- /api/cors
+
+fn ui_rules_out(rules: Vec<core.CorsRule>) -> Vec<UiCorsRuleIn> {
+    let out: Vec<UiCorsRuleIn> = []
+    for r in rules {
+        out.push(UiCorsRuleIn {
+            id: r.id.clone(),
+            allowedOrigins: r.allowed_origins.clone(),
+            allowedMethods: r.allowed_methods.clone(),
+            allowedHeaders: r.allowed_headers.clone(),
+            exposeHeaders: r.expose_headers.clone(),
+            maxAgeSeconds: r.max_age_seconds,
+        })
+    }
+    out
+}
+
+/// Validates and normalizes console CORS rules into S3 rules. Pure; returns a user-facing error
+/// message on invalid input.
+pub fn ui_validate_cors(rules: Vec<UiCorsRuleIn>) -> Result<Vec<core.CorsRule>, str> {
+    if rules.len() == 0 {
+        return .Err("CORS configuration must contain at least one rule; use Delete CORS to clear it.".clone())
+    }
+    if rules.len() > 100 {
+        return .Err("CORS configuration can contain at most 100 rules.".clone())
+    }
+    let out: Vec<core.CorsRule> = []
+    for i in 0..rules.len() {
+        let r: UiCorsRuleIn = rules[i].clone()
+        let n: u64 = i + 1
+        if r.id.len() > 255 {
+            return .Err("Rule $n: ID must be at most 255 bytes.".clone())
+        }
+        if r.allowedOrigins.len() == 0 {
+            return .Err("Rule $n: at least one allowed origin is required.".clone())
+        }
+        if r.allowedMethods.len() == 0 {
+            return .Err("Rule $n: at least one allowed method is required (GET, PUT, POST, DELETE or HEAD).".clone())
+        }
+        if r.maxAgeSeconds < -1 {
+            return .Err("Rule $n: max age must be a non-negative number of seconds, or -1 when unset.".clone())
+        }
+        let origins: Vec<str> = []
+        for o in r.allowedOrigins {
+            let t: str = o.trim().clone()
+            if t.is_empty() {
+                return .Err("Rule $n: allowed origins cannot be empty.".clone())
+            }
+            if t.len() > 512 {
+                return .Err("Rule $n: an allowed origin is too long.".clone())
+            }
+            origins.push(t)
+        }
+        let methods: Vec<str> = []
+        for m in r.allowedMethods {
+            let lower: str = core.ascii_lower(m.trim().clone())
+            let canonical: str = ""
+            if lower == "get" { canonical = "GET".clone() }
+            else if lower == "put" { canonical = "PUT".clone() }
+            else if lower == "post" { canonical = "POST".clone() }
+            else if lower == "delete" { canonical = "DELETE".clone() }
+            else if lower == "head" { canonical = "HEAD".clone() }
+            else { return .Err("Rule $n: unsupported method \"$m\" (use GET, PUT, POST, DELETE or HEAD).".clone()) }
+            if !ui_vec_contains(methods.clone(), canonical.clone()) { methods.push(canonical) }
+        }
+        let allowed_headers: Vec<str> = []
+        for h in r.allowedHeaders {
+            let t: str = h.trim().clone()
+            if !t.is_empty() { allowed_headers.push(t) }
+        }
+        let expose: Vec<str> = []
+        for h in r.exposeHeaders {
+            let t: str = h.trim().clone()
+            if !t.is_empty() { expose.push(t) }
+        }
+        out.push(core.CorsRule {
+            id: r.id.trim().clone(),
+            allowed_origins: origins.clone(),
+            allowed_methods: methods.clone(),
+            allowed_headers: allowed_headers.clone(),
+            expose_headers: expose.clone(),
+            max_age_seconds: r.maxAgeSeconds,
+        })
+    }
+    .Ok(out)
+}
+
+/// Parses and validates a console CORS JSON body (`{"rules":[...]}`).
+pub fn ui_parse_cors_payload(text: str) -> Result<Vec<core.CorsRule>, str> {
+    let decoded: Option<UiCorsPayload> = try { .Some(std.json.decode<UiCorsPayload>(text)?) } catch { _ => .None }
+    let .Some(payload) = decoded else {
+        return .Err("invalid CORS JSON body: expected {\"rules\":[{\"allowedOrigins\":[...],\"allowedMethods\":[...],...}]}".clone())
+    }
+    ui_validate_cors(payload.rules)
+}
+
+fn ui_cors_get(st: ServerState, query: str) -> Resp {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    if bucket.is_empty() { return ui_json_error(400, "missing query parameter: bucket".clone()) }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let rules: Vec<core.CorsRule> = store.get_bucket_cors(st.store, bucket.clone()) ?? []
+    ui_json(200, UiCorsResponse { bucket: bucket.clone(), rules: ui_rules_out(rules) })
+}
+
+fn ui_cors_put(mut st: ServerState, query: str, body: [u8]) -> Resp needs { std.sys.Fs } {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    if bucket.is_empty() { return ui_json_error(400, "missing query parameter: bucket".clone()) }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let text: str = try { std.bytes.to_str(body)? } catch { _ => return ui_json_error(400, "request body must be UTF-8 JSON".clone()) }
+    let rules: Vec<core.CorsRule> = match ui_parse_cors_payload(text) {
+        .Ok(r) => r,
+        .Err(msg) => return ui_json_error(400, msg.clone()),
+    }
+    if !store.set_bucket_cors(mut st.store, bucket.clone(), rules) {
+        return ui_json_error(500, "InternalError: could not persist the CORS configuration.".clone())
+    }
+    let saved: Vec<core.CorsRule> = store.get_bucket_cors(st.store, bucket.clone()) ?? []
+    ui_json(200, UiCorsSaved { ok: true, rules: ui_rules_out(saved) })
+}
+
+fn ui_cors_delete(mut st: ServerState, query: str) -> Resp needs { std.sys.Fs } {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    if bucket.is_empty() { return ui_json_error(400, "missing query parameter: bucket".clone()) }
+    if !store.bucket_exists(st.store, bucket.clone()) {
+        return ui_json_error(404, "NoSuchBucket: the specified bucket does not exist.".clone())
+    }
+    let _ = store.delete_bucket_cors(mut st.store, bucket.clone())
+    ui_json(200, UiOk { ok: true })
+}
+
+// ---------------------------------------------------------------- /api/logs
+
+fn ui_logs(st: ServerState, query: str) -> Resp {
+    let since_raw: str = core.query_get(query.clone(), "since") ?? "0"
+    let since: u64 = try { std.num.parse_u64(since_raw.trim())? } catch { _ => 0 }
+    let entries: Vec<LogEntry> = []
+    for e in st.logs {
+        if e.seq >= since {
+            entries.push(e.clone())
+        }
+    }
+    let oldest: u64 = 0
+    let has_any: bool = entries.len() > 0
+    if has_any { oldest = entries[0].seq }
+    let gap: bool = since > 0 && st.logNextSeq > since && (!has_any || oldest > since)
+    ui_json(200, UiLogsResponse {
+        latestSeq: st.logNextSeq,
+        entries: entries.clone(),
+        requests: st.requests,
+        bytesIn: st.bytesIn,
+        bytesOut: st.bytesOut,
+        startedAt: core.iso8601(st.startedAt),
+        startedAtEpoch: st.startedAt,
+        ringCapacity: LOG_RING_CAPACITY,
+        gap: gap,
+    })
+}
+
+// ---------------------------------------------------------------- /api/presign
+
+pub fn clamp_presign_expires(raw: u64) -> u64 {
+    if raw < UI_PRESIGN_MIN_EXPIRES {
+        UI_PRESIGN_MIN_EXPIRES
+    } else if raw > UI_PRESIGN_MAX_EXPIRES {
+        UI_PRESIGN_MAX_EXPIRES
+    } else {
+        raw
+    }
+}
+
+/// Builds a SigV4 presigned URL for `method` (GET or PUT) on `/{bucket}/{key}` against `host`
+/// (host:port). Pure: `now` is Unix epoch seconds supplied by the caller. The signature is derived
+/// with the same `core` primitives the S3 data plane verifies presigned requests with.
+pub fn build_presign_url(access_key: str, secret_key: str, region_name: str, host: str, bucket: str, key: str, method: str, expires_raw: u64, now: i64) -> UiPresignResponse {
+    let expires: u64 = clamp_presign_expires(expires_raw)
+    let lower: str = core.ascii_lower(method.trim().clone())
+    let verb: str = if lower == "put" { "PUT".clone() } else { "GET".clone() }
+    let amz_date: str = core.amz_date(now)
+    let stamp: str = core.date_stamp(now)
+    let scope: str = core.credential_scope(stamp.clone(), region_name.clone(), "s3".clone())
+    let canonical_uri: str = "/${core.percent_encode(bucket.clone(), true)}/${core.percent_encode(key.clone(), false)}"
+    let credential: str = core.percent_encode("${access_key}/${scope}", true)
+    let raw_query: str = "X-Amz-Algorithm=${core.SIGV4_ALGORITHM}&X-Amz-Credential=${credential}&X-Amz-Date=${amz_date}&X-Amz-Expires=${expires}&X-Amz-SignedHeaders=host"
+    let params: core.PresignParams = core.PresignParams {
+        access_key: access_key.clone(),
+        date: stamp.clone(),
+        region_name: region_name.clone(),
+        service: "s3".clone(),
+        amz_date: amz_date.clone(),
+        expires: expires,
+        signed_headers: ["host".clone()],
+        signature: "".clone(),
+    }
+    let headers: Vec<core.Header> = [core.Header { name: "host".clone(), value: host.clone() }]
+    let signature: str = core.expected_presign_signature(secret_key, params, verb.clone(), canonical_uri.clone(), raw_query.clone(), headers)
+    UiPresignResponse {
+        url: "http://${host}${canonical_uri}?${raw_query}&X-Amz-Signature=${signature}",
+        method: verb.clone(),
+        bucket: bucket.clone(),
+        key: key.clone(),
+        host: host.clone(),
+        expires: expires,
+        expiresAt: core.iso8601(now + expires.to_i64()),
+    }
+}
+
+fn ui_presign(cfg: Config, query: str, now: i64) -> Resp {
+    let bucket: str = core.query_get(query.clone(), "bucket") ?? ""
+    let key: str = core.query_get(query.clone(), "key") ?? ""
+    if bucket.is_empty() || key.is_empty() {
+        return ui_json_error(400, "missing query parameter: bucket and key are required".clone())
+    }
+    if !core.valid_bucket_name(bucket.clone()) {
+        return ui_json_error(400, "InvalidBucketName: not a valid bucket name.".clone())
+    }
+    if !core.valid_key(key.clone(), core.MAX_KEY_BYTES) {
+        return ui_json_error(400, "KeyTooLongError: object keys must be 1–1024 UTF-8 bytes.".clone())
+    }
+    let method_raw: str = core.query_get(query.clone(), "method") ?? "GET"
+    let method: str = core.ascii_lower(method_raw.trim().clone())
+    if method != "get" && method != "put" {
+        return ui_json_error(400, "method must be GET or PUT".clone())
+    }
+    let expires: u64 = match core.query_get(query.clone(), "expires") {
+        .Some(v) => {
+            let n: i64 = try { std.num.parse_i64(v.trim())? } catch { _ => return ui_json_error(400, "expires must be an integer number of seconds (1–604800)".clone()) }
+            clamp_presign_expires(if n < 1 { 0 } else if n > 604800 { 604800 } else { n.to_u64() })
+        }
+        .None => UI_PRESIGN_DEFAULT_EXPIRES,
+    }
+    let host: str = "127.0.0.1:${cfg.port}"
+    let region_name: str = core.effective_region(cfg.profile, cfg.signing_region.clone())
+    ui_json(200, build_presign_url(cfg.access_key.clone(), cfg.secret_key.clone(), region_name, host, bucket.clone(), key.clone(), method.clone(), expires, now))
+}

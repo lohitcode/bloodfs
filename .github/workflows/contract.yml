@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 BloodFS contributors
+#
+# Contract compatibility gate. Runs the black-box contract suite once
+# tests/contract/run.sh exists; until then it builds the candidate and reports
+# that the suite is not present (the job still passes and is safe to enable as a
+# required check).
+#
+# Full gate design (planned, see docs/VERSIONING.md and docs/COMPATIBILITY.md):
+#   1. Run tests/contract/run.sh against the previous stable image/binary and the
+#      candidate for both profiles (s3, r2).
+#   2. Diff normalized results; any difference must match an approved record in
+#      contract/changes/v<target>.md.
+#   3. Diff `bloodfs contract --json` against the frozen previous release; only
+#      additive changes are allowed within a major.
+#   4. Regenerate docs/COMPATIBILITY.md from the compatibility manifest and fail
+#      if it differs from the committed file.
+name: contract
+
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - "core/**"
+      - "store/**"
+      - "platform/**"
+      - "tests/contract/**"
+      - "docs/COMPATIBILITY.md"
+      - "scripts/**"
+      - ".github/workflows/contract.yml"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.24"
+
+jobs:
+  contract:
+    name: S3/R2 contract suite
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned Blood ${{ env.BLOOD_VERSION }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/blood-install.sh"
+          sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION" --root "$HOME/.blood" --no-default
+          echo "$HOME/.blood/toolchains/v${BLOOD_VERSION}" >> "$GITHUB_PATH"
+
+      - name: Fetch locked packages
+        run: blood pkg fetch
+
+      - name: Build candidate binary
+        run: BLOOD_CPU=generic blood --frozen build --release bloodfs.main -o bloodfs
+
+      - name: Run contract tests (if present)
+        run: |
+          set -euo pipefail
+          if [ -f tests/contract/run.sh ]; then
+            BLOODFS_BIN="$PWD/bloodfs" bash tests/contract/run.sh
+          else
+            echo "::notice::tests/contract/run.sh is not present yet; contract suite skipped (job passes)"
+          fi
+
+      # When the suite and previous-stable image are available, replace the step
+      # above with the full gate, for example:
+      #
+      # - name: Run contract tests against previous stable and candidate
+      #   run: |
+      #     docker pull ghcr.io/lohitcode/bloodfs:0.1
+      #     BLOODFS_BIN="$PWD/bloodfs" PREVIOUS_IMAGE=ghcr.io/lohitcode/bloodfs:0.1 \
+      #       sh tests/contract/run.sh --profiles s3,r2 --diff-against previous
+      # - name: Frozen contract document diff
+      #   run: |
+      #     ./bloodfs contract --json > contract-candidate.json
+      #     test -f contract/releases/previous.json && \
+      #       python3 tools/contract/check_contract.py contract/releases/previous.json contract-candidate.json

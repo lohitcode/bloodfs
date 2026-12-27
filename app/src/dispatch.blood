@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Request pipeline for the S3/R2 data plane: CORS preflight → SigV4 auth → header policy →
+/// route to an operation → CORS headers on actual requests. Every failure becomes an S3 XML error.
+namespace bloodfs
+
+fn unsupported_subresource(query: str) -> Option<str> {
+    let names: Vec<str> = [
+        "acl", "policy", "policyStatus", "versioning", "versions", "tagging", "lifecycle",
+        "lifecycleConfiguration", "encryption", "website", "logging", "notification",
+        "notificationConfiguration", "replication", "requestPayment", "accelerate", "object-lock",
+        "retention", "legal-hold", "ownershipControls", "publicAccessBlock", "analytics", "metrics",
+        "inventory", "intelligent-tiering", "torrent", "restore", "select", "attributes",
+        "renameObject", "session", "annotation", "annotations", "abac",
+    ]
+    for n in names {
+        if core.query_has(query.clone(), n.clone()) {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+fn route(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> Resp needs { std.sys.Fs } {
+    let method: str = req.method.clone()
+    let q: str = req.raw_query.clone()
+
+    // ---- Service level: ListBuckets -----------------------------------------
+    if req.bucket.is_empty() {
+        if method == "GET" && (req.path == "/" || req.path.is_empty()) {
+            return op_list_buckets(st)
+        }
+        return err_resp(core.err_method_not_allowed(), req)
+    }
+
+    // ---- Bucket level ---------------------------------------------------------
+    if req.key.is_empty() {
+        if unsupported_subresource(q.clone()) is .Some(sub) {
+            return resp_error(core.err_not_implemented("The requested subresource is not implemented: ?$sub"), req.raw_path.clone(), req_id)
+        }
+        if core.query_has(q.clone(), "cors") {
+            if method == "PUT" { return op_put_bucket_cors(mut st, req) }
+            if method == "GET" { return op_get_bucket_cors(st, req) }
+            if method == "DELETE" { return op_delete_bucket_cors(mut st, req) }
+            return err_resp(core.err_method_not_allowed(), req)
+        }
+        if core.query_has(q.clone(), "location") {
+            if method == "GET" { return op_get_bucket_location(st, cfg, req) }
+            return err_resp(core.err_method_not_allowed(), req)
+        }
+        if core.query_has(q.clone(), "uploads") {
+            if method == "GET" { return op_list_multipart_uploads(st, req) }
+            return err_resp(core.err_method_not_allowed(), req)
+        }
+        if core.query_has(q.clone(), "delete") {
+            if method == "POST" { return op_delete_objects(mut st, req) }
+            return err_resp(core.err_method_not_allowed(), req)
+        }
+        if method == "PUT" { return op_create_bucket(mut st, cfg, req, now) }
+        if method == "HEAD" { return op_head_bucket(st, cfg, req) }
+        if method == "DELETE" { return op_delete_bucket(mut st, req) }
+        if method == "GET" {
+            if core.query_get(q.clone(), "list-type") == .Some("2") {
+                return op_list_objects(st, req, true)
+            }
+            return op_list_objects(st, req, false)
+        }
+        if method == "POST" {
+            return resp_error(core.err_not_implemented("Browser form uploads (POST object) are not implemented"), req.raw_path.clone(), req_id)
+        }
+        return err_resp(core.err_method_not_allowed(), req)
+    }
+
+    // ---- Object level ---------------------------------------------------------
+    if unsupported_subresource(q.clone()) is .Some(sub) {
+        return resp_error(core.err_not_implemented("The requested subresource is not implemented: ?$sub"), req.raw_path.clone(), req_id)
+    }
+    if core.query_has(q.clone(), "uploads") {
+        if method == "POST" { return op_create_multipart_upload(mut st, req, now, req_id) }
+        return err_resp(core.err_method_not_allowed(), req)
+    }
+    if core.query_has(q.clone(), "uploadId") {
+        if method == "POST" { return op_complete_multipart_upload(mut st, cfg, req, now) }
+        if method == "GET" { return op_list_parts(st, req) }
+        if method == "DELETE" { return op_abort_multipart_upload(mut st, req) }
+        if method == "PUT" {
+            if core.query_has(q.clone(), "partNumber") {
+                if core.header_get(req.headers, "x-amz-copy-source") is .Some(_) {
+                    return resp_error(core.err_not_implemented("UploadPartCopy is not implemented"), req.raw_path.clone(), req_id)
+                }
+                return op_upload_part(mut st, cfg, req, now)
+            }
+            return err_resp(core.err_invalid_argument("partNumber is required"), req)
+        }
+        return err_resp(core.err_method_not_allowed(), req)
+    }
+    if method == "GET" || method == "HEAD" {
+        return op_get_object(st, cfg, req)
+    }
+    if method == "PUT" {
+        if core.header_get(req.headers, "x-amz-copy-source") is .Some(_) {
+            return op_copy_object(mut st, cfg, req, now)
+        }
+        return op_put_object(mut st, cfg, req, now)
+    }
+    if method == "DELETE" {
+        return op_delete_object(mut st, req)
+    }
+    if method == "POST" {
+        return resp_error(core.err_not_implemented("POST object operations are not implemented for this path"), req.raw_path.clone(), req_id)
+    }
+    err_resp(core.err_method_not_allowed(), req)
+}
+
+/// Full request pipeline. Never fails: storage errors become 500 InternalError responses.
+pub fn dispatch(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> Resp needs { std.sys.Fs } {
+    if !req.decode_ok {
+        return resp_error(core.err_incomplete_body(), req.raw_path.clone(), req_id)
+    }
+    // CORS preflight is unauthenticated (browsers never sign OPTIONS).
+    if req.method == "OPTIONS" {
+        return op_cors_preflight(st, req)
+    }
+    if authenticate(cfg.clone(), req, now) is .Some(err) {
+        return resp_error(err, req.raw_path.clone(), req_id)
+    }
+    if check_header_policy(cfg.clone(), req) is .Some(err) {
+        return resp_error(err, req.raw_path.clone(), req_id)
+    }
+    let r: Resp = route(cfg.clone(), mut st, req, req_id, now)
+    let patched: Resp = patch_error_request_id(move r, req_id.clone())
+    apply_cors(st, req, move patched)
+}

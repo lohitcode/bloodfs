@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Configuration: defaults, then BLOODFS_* environment variables, then CLI flags.
+/// Environment variable names and defaults are part of the public contract (see PLAN.md).
+namespace bloodfs
+
+pub const DEFAULT_ACCESS_KEY: str = "bloodfs"
+pub const DEFAULT_SECRET_KEY: str = "bloodfs-dev-secret"
+pub const DEFAULT_PORT: u16 = 9000
+pub const DEFAULT_HOST: str = "127.0.0.1"
+pub const DEFAULT_MAX_BODY: u64 = 64 * 1024 * 1024
+pub const DEFAULT_MAX_HEAD: u64 = 16384
+pub const DEFAULT_MAX_HEADERS: u64 = 64
+pub const DEFAULT_SKEW_SECONDS: i64 = 900
+
+@derive(std.Eq, std.Show)
+pub struct Config {
+    pub command: str
+    pub profile: core.Profile
+    pub access_key: str
+    pub secret_key: str
+    /// Configured region; empty means the profile default (us-east-1 for s3, auto for r2).
+    pub signing_region: str
+    pub data_dir: str
+    pub memory: bool
+    pub host: str
+    pub port: u16
+    pub buckets: Vec<str>
+    pub log_format: str
+    pub max_body: u64
+    pub max_head: u64
+    pub max_headers: u64
+    pub skew_seconds: i64
+    pub json: bool
+    pub auto_migrate: bool
+    pub ui: bool
+    pub ui_port: u16
+    pub error: str
+}
+
+fn env_str(name: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) { return v.clone() }
+    fallback.clone()
+}
+
+fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    try { std.num.parse_u64(s.trim())? } catch { _ => fallback }
+}
+
+fn split_buckets(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: Vec<str> = raw.split(",")
+    for p in parts {
+        let b: str = p.trim().clone()
+        if !b.is_empty() { out.push(b) }
+    }
+    out
+}
+
+fn default_data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) {
+        return "${home.clone()}/.local/share/bloodfs"
+    }
+    "./bloodfs-data".clone()
+}
+
+pub fn default_config() -> Config needs { std.sys.Env } {
+    let profile: core.Profile = core.parse_profile(env_str("BLOODFS_PROFILE", "s3")) ?? core.Profile.S3
+    let data_dir: str = env_str("BLOODFS_DATA_DIR", default_data_dir())
+    let max_body: u64 = parse_u64_or(env_str("BLOODFS_MAX_BODY_BYTES", ""), DEFAULT_MAX_BODY)
+    let max_head: u64 = parse_u64_or(env_str("BLOODFS_MAX_HEAD_BYTES", ""), DEFAULT_MAX_HEAD)
+    let max_headers: u64 = parse_u64_or(env_str("BLOODFS_MAX_HEADERS", ""), DEFAULT_MAX_HEADERS)
+    Config {
+        command: "serve",
+        profile,
+        access_key: env_str("BLOODFS_ACCESS_KEY", DEFAULT_ACCESS_KEY),
+        secret_key: env_str("BLOODFS_SECRET_KEY", DEFAULT_SECRET_KEY),
+        signing_region: env_str("BLOODFS_REGION", ""),
+        memory: data_dir == "memory",
+        data_dir,
+        host: env_str("BLOODFS_HOST", DEFAULT_HOST),
+        port: parse_u64_or(env_str("BLOODFS_PORT", ""), DEFAULT_PORT.to_u64()).to_u16(),
+        buckets: split_buckets(env_str("BLOODFS_BUCKETS", "")),
+        log_format: env_str("BLOODFS_LOG_FORMAT", "text"),
+        max_body,
+        max_head,
+        max_headers,
+        skew_seconds: parse_u64_or(env_str("BLOODFS_CLOCK_SKEW_SECONDS", ""), DEFAULT_SKEW_SECONDS.to_u64()).to_i64(),
+        json: false,
+        auto_migrate: env_str("BLOODFS_AUTO_MIGRATE", "1") != "0",
+        ui: env_str("BLOODFS_UI", "on") != "off",
+        ui_port: parse_u64_or(env_str("BLOODFS_UI_PORT", ""), 9001).to_u16(),
+        error: "",
+    }
+}
+
+fn flag_value(arg: str) -> Option<(str, str)> {
+    // Supports --name=value; returns None for a bare flag.
+    let eq: Option<u64> = try { .Some(arg.find("=")?) } catch { _ => .None }
+    if eq is .Some(at) {
+        let name: str = arg[0..at].clone()
+        let value: str = arg[at + 1..arg.len].clone()
+        return .Some((name, value))
+    }
+    .None
+}
+
+pub fn resolve_config(args: Vec<str>) -> Config needs { std.sys.Env } {
+    let cfg: Config = default_config()
+    let mut_i: u64 = 0
+    let n: u64 = args.len()
+    let command_set: bool = false
+    loop {
+        if mut_i >= n { break }
+        let arg: str = args[mut_i].clone()
+        // --name=value form.
+        if flag_value(arg.clone()) is .Some(kv) {
+            let (name, value) = kv
+            apply_flag(mut cfg, name, value)
+            mut_i += 1
+            continue
+        }
+        if arg.starts_with("--") || arg == "-h" {
+            if arg == "--json" {
+                cfg.json = true
+            } else if arg == "--no-ui" {
+                cfg.ui = false
+            } else if arg == "--no-migrate" {
+                cfg.auto_migrate = false
+            } else if arg == "--check" {
+                // Accepted as a bare flag; `bloodfs migrate` reads it from std.os.args().
+            } else if arg == "--help" || arg == "-h" {
+                cfg.command = "help"
+                command_set = true
+            } else if arg == "--version" {
+                cfg.command = "version"
+                command_set = true
+            } else if arg == "--profile" || arg == "--port" || arg == "--host" || arg == "--data-dir" || arg == "--access-key" || arg == "--secret-key" || arg == "--region" || arg == "--buckets" || arg == "--log-format" || arg == "--max-body-bytes" || arg == "--max-head-bytes" || arg == "--max-headers" || arg == "--clock-skew-seconds" {
+                if mut_i + 1 >= n {
+                    cfg.error = "missing value for $arg"
+                    break
+                }
+                mut_i += 1
+                let value: str = args[mut_i].clone()
+                apply_flag(mut cfg, arg, value)
+            } else {
+                cfg.error = "unknown flag: $arg"
+                break
+            }
+            mut_i += 1
+            continue
+        }
+        if !command_set {
+            cfg.command = arg.clone()
+            command_set = true
+            mut_i += 1
+            continue
+        }
+        cfg.error = "unexpected argument: $arg"
+        break
+    }
+    if cfg.error.is_empty() {
+        if cfg.command != "serve" && cfg.command != "version" && cfg.command != "doctor" && cfg.command != "help" && cfg.command != "contract" && cfg.command != "migrate" {
+            cfg.error = "unknown command: ${cfg.command}"
+        }
+        if cfg.port == 0 { cfg.error = "port must be between 1 and 65535" }
+        if cfg.profile is core.Profile.S3 && (cfg.signing_region == "auto") {
+            // `auto` is the R2 region; on the s3 profile it is accepted as us-east-1 alias.
+            cfg.signing_region = "us-east-1".clone()
+        }
+    }
+    cfg
+}
+
+fn apply_flag(mut cfg: Config, name: str, value: str) {
+    if name == "--profile" {
+        if core.parse_profile(value) is .Some(p) {
+            cfg.profile = p
+        } else {
+            cfg.error = "invalid profile: $value (expected s3 or r2)"
+        }
+    } else if name == "--port" {
+        try { cfg.port = std.num.parse_u64(value.trim())?.to_u16() } catch { _ => { cfg.error = "invalid port: $value" } }
+    } else if name == "--host" {
+        if value == "0.0.0.0" || value == "127.0.0.1" || value == "localhost" || value.is_empty() {
+            cfg.host = value.clone()
+        } else {
+            cfg.error = "invalid host: $value (use 127.0.0.1 or 0.0.0.0)"
+        }
+    } else if name == "--data-dir" {
+        cfg.data_dir = value.clone()
+        cfg.memory = value == "memory"
+    } else if name == "--access-key" {
+        cfg.access_key = value.clone()
+    } else if name == "--secret-key" {
+        cfg.secret_key = value.clone()
+    } else if name == "--region" {
+        cfg.signing_region = value.clone()
+    } else if name == "--buckets" {
+        cfg.buckets = split_buckets(value)
+    } else if name == "--log-format" {
+        if value == "text" || value == "json" {
+            cfg.log_format = value.clone()
+        } else {
+            cfg.error = "invalid log format: $value (expected text or json)"
+        }
+    } else if name == "--max-body-bytes" {
+        try { cfg.max_body = std.num.parse_u64(value.trim())? } catch { _ => { cfg.error = "invalid --max-body-bytes: $value" } }
+    } else if name == "--max-head-bytes" {
+        try { cfg.max_head = std.num.parse_u64(value.trim())? } catch { _ => { cfg.error = "invalid --max-head-bytes: $value" } }
+    } else if name == "--max-headers" {
+        try { cfg.max_headers = std.num.parse_u64(value.trim())? } catch { _ => { cfg.error = "invalid --max-headers: $value" } }
+    } else if name == "--clock-skew-seconds" {
+        try { cfg.skew_seconds = std.num.parse_u64(value.trim())?.to_i64() } catch { _ => { cfg.error = "invalid --clock-skew-seconds: $value" } }
+    }
+}
+
+pub const HELP_TEXT: str = "BloodFS — an S3/R2-compatible object-storage emulator for the Blood language\n\nUsage:\n  bloodfs [serve] [flags]     start the S3/R2 API server (default command)\n  bloodfs version [--json]    print version, Blood toolchain and data-format info\n  bloodfs doctor [--json]     run local diagnostics\n  bloodfs contract [--json]   print the machine-readable capability contract\n  bloodfs migrate [--check]   check (or refuse) data-directory migrations\n  bloodfs help                show this help\n\nFlags:\n  --profile s3|r2             compatibility profile (default: s3; env BLOODFS_PROFILE)\n  --host ADDR                 bind address: 127.0.0.1 (default) or 0.0.0.0\n  --port N                    API port (default: 9000; env BLOODFS_PORT)\n  --data-dir DIR|memory       data directory or ephemeral memory mode (env BLOODFS_DATA_DIR)\n  --access-key KEY            access key (default: bloodfs; env BLOODFS_ACCESS_KEY)\n  --secret-key SECRET         secret key (default: bloodfs-dev-secret; env BLOODFS_SECRET_KEY)\n  --region REGION             signing region (default: us-east-1 for s3, auto for r2)\n  --buckets a,b,c             create buckets at startup (env BLOODFS_BUCKETS)\n  --log-format text|json      request log format (default: text)\n  --max-body-bytes N          largest accepted request body (default: 67108864)\n  --json                      machine-readable output for version/doctor/contract\n  --no-ui                     accepted for forward compatibility (no UI is started in 0.1)\n  -h, --help                  show this help\n  --version                   print the version\n\nBloodFS is for local development and CI only. Not for production data, not for\nuntrusted networks. Docs: README.md, PLAN.md, SECURITY.md.\n"

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// RFC 9110 / S3 conditional request evaluation for reads and conditional writes.
+namespace core
+
+@derive(std.Eq, std.Show, Copy)
+pub enum ConditionOutcome {
+    Proceed
+    NotModified
+    PreconditionFailed
+}
+
+priv fn is_weak(token: str) -> bool {
+    token.starts_with("W/") || token.starts_with("w/")
+}
+
+/// True when the ETag list header (`*` or comma-separated tags) matches `etag`.
+/// `strong` selects strong comparison (weak tags never match).
+pub fn etag_list_matches(header_value: str, etag: str, strong: bool) -> bool {
+    let t: str = header_value.trim()
+    if t == "*" { return true }
+    let items: Vec<str> = t.split(",")
+    for raw in items {
+        let item: str = raw.trim()
+        if item.is_empty() { continue }
+        if strong && is_weak(item) { continue }
+        if unquote_etag(item) == etag { return true }
+    }
+    false
+}
+
+/// Evaluates If-Match / If-Unmodified-Since / If-None-Match / If-Modified-Since for GET/HEAD.
+/// Dates are epoch seconds (HTTP dates have 1-second precision).
+pub fn evaluate_read_conditions(etag: str, last_modified: i64, if_match: Option<str>, if_none_match: Option<str>, if_modified_since: Option<i64>, if_unmodified_since: Option<i64>) -> ConditionOutcome {
+    if if_match is .Some(v) {
+        if !etag_list_matches(v, etag, true) { return .PreconditionFailed }
+    } else if if_unmodified_since is .Some(t) {
+        if last_modified > t { return .PreconditionFailed }
+    }
+    if if_none_match is .Some(v) {
+        if etag_list_matches(v, etag, false) { return .NotModified }
+    } else if if_modified_since is .Some(t) {
+        if last_modified <= t { return .NotModified }
+    }
+    .Proceed
+}
+
+/// Evaluates destination preconditions for conditional writes (PutObject, CopyObject,
+/// CompleteMultipartUpload, DeleteObject If-Match) using the R2-documented atomic rules:
+/// - If-Match: `*` or ETag list; fails when the key is missing.
+/// - If-None-Match: `*` or ETag list; succeeds when the key is missing.
+/// - If-Modified-Since: passes only when the key exists and was modified after the date.
+/// - If-Unmodified-Since: passes when the key is missing or not modified after the date.
+/// Precedence: a passing If-None-Match ignores If-Modified-Since; a passing If-Match ignores
+/// If-Unmodified-Since.
+pub fn evaluate_write_conditions(exists: bool, etag: str, last_modified: i64, if_match: Option<str>, if_none_match: Option<str>, if_modified_since: Option<i64>, if_unmodified_since: Option<i64>) -> bool {
+    if if_match is .Some(v) {
+        if !exists { return false }
+        if !etag_list_matches(v, etag, true) { return false }
+    } else if if_unmodified_since is .Some(t) {
+        if exists && last_modified > t { return false }
+    }
+    if if_none_match is .Some(v) {
+        if exists && etag_list_matches(v, etag, false) { return false }
+    } else if if_modified_since is .Some(t) {
+        if !exists || last_modified <= t { return false }
+    }
+    true
+}
+
+/// Evaluates the copy-source conditions (`x-amz-copy-source-if-*`) against the source object.
+pub fn evaluate_copy_source_conditions(etag: str, last_modified: i64, if_match: Option<str>, if_none_match: Option<str>, if_modified_since: Option<i64>, if_unmodified_since: Option<i64>) -> bool {
+    // All present conditions must hold (AND semantics), unlike read precedence.
+    if if_match is .Some(v) { if !etag_list_matches(v, etag, true) { return false } }
+    if if_none_match is .Some(v) { if etag_list_matches(v, etag, false) { return false } }
+    if if_modified_since is .Some(t) { if last_modified <= t { return false } }
+    if if_unmodified_since is .Some(t) { if last_modified > t { return false } }
+    true
+}
