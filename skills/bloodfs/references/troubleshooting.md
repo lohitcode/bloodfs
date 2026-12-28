@@ -8,7 +8,7 @@ known unsupported items are listed in `references/operations.md`.
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `403 SignatureDoesNotMatch` | Wrong secret key; region mismatch (`auto` vs `us-east-1`); request signed for virtual-host while sent path-style (or vice versa); modified headers/proxy | Verify `BLOODFS_SECRET_KEY` matches the client; set client region to `us-east-1` (s3) or `auto` (r2); force path-style (`aws configure set default.s3.addressing_style path`; boto3 `Config(s3={"addressing_style": "path"})`); ensure no proxy rewrites headers |
-| `403 InvalidAccessKeyId` | Client access key differs from server | Use configured `BLOODFS_ACCESS_KEY` (default `bloodfs`; Docker quickstart uses `test`) |
+| `403 InvalidAccessKeyId` | Client access key differs from server | Use configured `BLOODFS_ACCESS_KEY` (default `bloodfs`; README Compose example uses `test`) |
 | `403 RequestTimeTooSkewed` | Clock differs more than 900 s (default) | Sync system clock; or start with `--clock-skew-seconds` / `BLOODFS_CLOCK_SKEW_SECONDS` |
 | `400 AuthorizationHeaderMalformed` | Missing/malformed `Authorization` header, or missing `X-Amz-Date`/`x-amz-date` | Use a compliant SigV4 client; check `AWS_DEFAULT_REGION` is set |
 | `403 AccessDenied` on a presigned URL (`s3`) | URL expired or signature mismatch | Regenerate the URL; check expiry and credentials |
@@ -55,7 +55,7 @@ known unsupported items are listed in `references/operations.md`.
 | Container restarts in a loop | Exit `3`, `4`, or `5` under `restart: unless-stopped` | Read `docker compose logs bloodfs`; fix cause before restarting |
 | Data disappears after `docker run --rm` without a volume | No `/data` volume mounted | Mount `-v bloodfs-data:/data` (or `--rm` is fine for ephemeral tests) |
 | Permission denied writing `/data` | Bind mount owned by another UID; container runs as nonroot (65532) | Use a named volume, or `chown -R 65532:65532` the bind mount |
-| `docker run IMAGE version` fails oddly | Image entrypoint is `/bloodfs`; arguments are subcommands | `docker run --rm IMAGE version`; use `--entrypoint cat` only to read `/licenses/*` or docs |
+| `docker run IMAGE version` fails oddly | Image entrypoint is `/bloodfs`; arguments are subcommands | `docker run --rm IMAGE version` |
 | `aws-chunked` upload fails with AWS CLI | Very old AWS CLI or non-CRT client sending different framing | Upgrade AWS CLI (2.40.3 verified) or disable chunked/checksum mode in the client |
 | Health probe fails | No shell/curl in the distroless image | Use a Kubernetes exec probe: `["/bloodfs", "doctor"]` (exit 0 = ok) |
 
@@ -67,4 +67,9 @@ bloodfs doctor --json
 bloodfs contract --json
 bloodfs migrate --check --json     # read-only; never run `migrate` while a server is running
 # server logs: start with --log-format json for NDJSON request logs
+# per-request stage timings: start with BLOODFS_PROFILE_OPS=1
 ```
+
+Working official AWS SDK setups (Go, Python, JS, Java, Rust, C++) live in
+`examples/sdk/`. Full CLI and S3/R2 contract tests live on the standalone `tests`
+branch (`https://github.com/lohitcode/bloodfs/tree/tests`).

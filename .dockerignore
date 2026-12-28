@@ -1,19 +1,15 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 BloodFS contributors
 #
-# Keep the build context small. Do NOT exclude LICENSE,
-# THIRD-PARTY-NOTICES.md, UNICODE-LICENSE.txt or skills/ — the Dockerfile copies them.
+# Keep the build context small. Do NOT exclude LICENSE — the Dockerfile copies it.
 
 .git
 .gitignore
 .gitattributes
-.editorconfig
 .github/
 docs/
-benchmarks/
-tests/
 examples/
-scripts/
+skills/
 docker-compose.yml
 Dockerfile
 .dockerignore

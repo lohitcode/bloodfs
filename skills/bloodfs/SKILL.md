@@ -30,12 +30,14 @@ API — agents use port 9000 and the CLI.
 - **Profile:** `BLOODFS_PROFILE=s3|r2`; same operations, different policy table.
 
 ```sh
-# AWS CLI example (r2 profile: use region auto)
-export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=testsecret AWS_DEFAULT_REGION=auto
-aws --endpoint-url http://localhost:9000 s3 mb s3://app-uploads
-aws --endpoint-url http://localhost:9000 s3 cp hello.txt s3://app-uploads/
-aws --endpoint-url http://localhost:9000 s3 ls s3://app-uploads/
+# AWS CLI example (default server creds; r2 profile uses region auto)
+export AWS_ACCESS_KEY_ID=bloodfs AWS_SECRET_ACCESS_KEY=bloodfs-dev-secret AWS_DEFAULT_REGION=us-east-1
+aws --endpoint-url http://127.0.0.1:9000 s3 mb s3://app-uploads
+aws --endpoint-url http://127.0.0.1:9000 s3 cp hello.txt s3://app-uploads/
+aws --endpoint-url http://127.0.0.1:9000 s3 ls s3://app-uploads/
 ```
+
+Ready-to-copy client examples using official AWS SDKs (**Go, Python, JavaScript, Java, Rust, C++**) live in `examples/sdk/` (runnable via `./examples/sdk/run-demos.sh`). End-to-end CLI and S3/R2 contract tests live on the standalone `tests` branch (`https://github.com/lohitcode/bloodfs/tree/tests`).
 
 ```python
 # boto3 example
@@ -87,6 +89,8 @@ locked, `5` migration blocked. JSON details: `references/cli-json.md`.
 | `--clock-skew-seconds` | `BLOODFS_CLOCK_SKEW_SECONDS` | `900` |
 | `--no-migrate` | `BLOODFS_AUTO_MIGRATE=0` | auto-migrate on |
 | `--no-ui` | `BLOODFS_UI=off` | UI on at `http://127.0.0.1:9001` (`BLOODFS_UI_PORT` 9001) |
+| `--public-endpoint URL` | `BLOODFS_PUBLIC_ENDPOINT` | unset (`http(s)://host[:port]` for virtual-host/Location) |
+| — | `BLOODFS_PROFILE_OPS=1` | off (emits per-request stage timings for diagnostics) |
 
 `--name=value` and `--name value` both work. `--json`, `--help`/`-h`,
 `--version` are supported.

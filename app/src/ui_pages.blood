@@ -105,7 +105,7 @@ pub fn render_not_found_page() -> str {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>404 — bloodfs console</title>
+<title>404 — bloodfs</title>
 <style>
 body{margin:0;min-height:100vh;background:#09090b;color:#fafafa;font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;padding:40px 24px}
 @media (prefers-color-scheme:light){body{background:#fafafa;color:#09090b}}
@@ -141,8 +141,8 @@ const PAGE_TEMPLATE: str = r##"<!doctype html>
 <meta name="color-scheme" content="dark light">
 <meta name="referrer" content="no-referrer">
 <meta name="bloodfs-csrf" content="{{CSRF_TOKEN}}">
-<title>bloodfs · local S3/R2 console</title>
-<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<title>bloodfs</title>
+<link rel="icon" href="/assets/favicon.svg?v=2" type="image/svg+xml">
 <script>{{THEME_SCRIPT}}</script>
 <link rel="stylesheet" href="/assets/app.css">
 <script src="/assets/app.js" defer></script>
@@ -164,7 +164,7 @@ const PAGE_TEMPLATE: str = r##"<!doctype html>
       <span class="pane-toggle-label">Buckets</span>
     </button>
     <a class="wordmark" href="/browse">
-      <span class="brand-mark" aria-hidden="true"></span>
+      <img class="brand-mark" src="/assets/favicon.svg?v=2" alt="" width="20" height="20" aria-hidden="true">
       <span>bloodfs</span>
     </a>
     <span class="topbar-meta" id="wb-meta">

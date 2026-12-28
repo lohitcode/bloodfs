@@ -1,12 +1,10 @@
 # BloodFS
 
-[![Listed on blood.so](https://blood.so/badges/lohitcode--bloodfs.svg)](https://blood.so/project/lohitcode--bloodfs/?utm_source=github&utm_medium=badge)
-
 <img src="assets/logo.svg" alt="BloodFS logo" width="84" height="84" align="right">
 
 A small, single-binary S3/R2-compatible object-storage emulator for local development and CI, written in [Blood](https://github.com/anomalyco/blood).
 
-![BloodFS — a local S3 and Cloudflare R2 emulator, written in Blood](assets/social-preview.png)
+![BloodFS — S3 & R2 emulator for local and CI environments, written in Blood](assets/social-preview.png)
 
 > **Local development and CI only.** BloodFS binds loopback by default, ships public dev credentials, serves plain HTTP (no TLS), and uses Blood's unaudited `std.crypto` for SigV4. Do not expose it to untrusted networks or store data you cannot lose.
 
@@ -99,11 +97,19 @@ blood check
 blood lint
 blood test
 BLOOD_CPU=generic blood build bloodfs.main -o bloodfs
-BLOODFS_BIN="$PWD/bloodfs" bash tests/contract/run.sh
 ```
+
+End-to-end CLI and S3/R2 contract tests live on the standalone [`tests` branch](https://github.com/lohitcode/bloodfs/tree/tests).
 
 Issues and pull requests are welcome — keep changes small and focused, and make sure the checks above pass. No formal contribution guide or DCO sign-off is required.
 
+## SDK examples & agent skill
+
+- **SDK demos** (`Go`, `Python`, `JavaScript`, `Java`, `Rust`, `C++`, Docker-only): [examples/sdk/](examples/sdk/README.md) — run all six with `./examples/sdk/run-demos.sh`.
+- **Agent skill**: [skills/bloodfs/SKILL.md](skills/bloodfs/SKILL.md) — concise CLI, profile, JSON contract, and troubleshooting reference for AI coding agents.
+
+[![Listed on blood.so](https://blood.so/badges/lohitcode--bloodfs.svg)](https://blood.so/project/lohitcode--bloodfs/?utm_source=github&utm_medium=badge)
+
 ## License
 
-Licensed under the [MIT License](LICENSE). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for upstream attributions (including Blood and Unicode data). BloodFS is an independent project, not affiliated with Anomaly, Amazon, or Cloudflare.
+Licensed under the [MIT License](LICENSE). Built with [Blood](https://github.com/anomalyco/blood). BloodFS is an independent project, not affiliated with Anomaly, Amazon, or Cloudflare.

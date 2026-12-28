@@ -1,5 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="BloodFS logo">
   <title>BloodFS logo</title>
-  <!-- Droplet mark extracted from assets/social-preview.svg -->
-  <path transform="translate(-10 -77)" fill="#dc1f3a" d="M138 112c4 0 8 2 10 6l50 86a66 66 0 1 1-120 0l50-86c2-4 6-6 10-6z"/>
+  <defs>
+    <path id="drop" d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z"/>
+    <clipPath id="drop-clip">
+      <use href="#drop"/>
+    </clipPath>
+    <!-- Outlined Anton capital FS (SIL OFL 1.1) -->
+    <path id="fs" d="M78 0L78 1760L782 1760L782 1417L432 1417L432 1137L764 1137L764 798L432 798L432 0Z M1341 -16Q1100 -16 994 104Q887 224 887 486L887 658L1235 658L1235 438Q1235 377 1254 342Q1272 308 1318 308Q1366 308 1384 336Q1403 364 1403 428Q1403 509 1387 564Q1371 618 1332 668Q1292 717 1222 783L1064 933Q887 1100 887 1315Q887 1540 992 1658Q1096 1776 1294 1776Q1536 1776 1638 1647Q1739 1518 1739 1255L1381 1255L1381 1376Q1381 1412 1360 1432Q1340 1452 1305 1452Q1263 1452 1244 1428Q1224 1405 1224 1368Q1224 1331 1244 1288Q1264 1245 1323 1189L1526 994Q1587 936 1638 872Q1689 807 1720 722Q1751 636 1751 513Q1751 265 1660 124Q1568 -16 1341 -16Z"/>
+  </defs>
+  <g transform="translate(128 128) scale(0.48) translate(-512 -523.2)">
+    <g clip-path="url(#drop-clip)">
+      <use href="#drop" fill="#3b0a12"/>
+      <g transform="translate(512 724) scale(0.184 -0.184) translate(-914.5 0)">
+        <use href="#fs" fill="#dc1f3a"/>
+      </g>
+    </g>
+  </g>
 </svg>

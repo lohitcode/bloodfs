@@ -132,8 +132,7 @@ above. No bucket or object versioning exists; overwrites replace the stored obje
 ## Unverified in 0.1.0
 
 - Behavior with SDKs other than the AWS CLI 2.40.3 CRT client has not been verified in
-  this repository's automated checks; contract tests under `tests/contract/` extend
-  coverage when present.
+  this branch's automated checks (contract tests live on the standalone `tests` branch).
 - Effective enforcement of the large S3/R2 quotas listed above.
 - Date-based conditional headers (`If-Modified-Since`, `If-Unmodified-Since`) and
   `DeleteObjects` quiet-mode details.
@@ -145,8 +144,7 @@ above. No bucket or object versioning exists; overwrites replace the stored obje
 
 - AWS CLI `2.40.3` (CRT client) for uploads including `aws-chunked` trailers.
 - Additional suites (raw SigV4 vectors, boto3, AWS SDK for JavaScript, presigned URLs,
-  CORS) are part of the contract test plan under `tests/contract/`; see that directory
-  and CI (`ci.yml`) for what currently runs.
+  CORS) live on the standalone `tests` branch.
 
 Report missing operations or behavior differences as GitHub issues with the exact
 request, expected S3/R2 response, and observed BloodFS response.

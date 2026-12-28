@@ -16,4 +16,3 @@ target/
 # Python / test artifacts
 __pycache__/
 *.pyc
-tests/contract/out/

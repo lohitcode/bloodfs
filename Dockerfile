@@ -85,8 +85,7 @@ LABEL org.opencontainers.image.title="BloodFS" \
       org.opencontainers.image.authors="BloodFS contributors"
 
 COPY --from=builder /out/bloodfs /bloodfs
-COPY LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt /licenses/
-COPY skills/bloodfs/ /usr/share/bloodfs/skill/
+COPY LICENSE /licenses/
 # /data must exist and be writable by the nonroot user so a fresh named volume
 # inherits ownership. Bind mounts need matching host ownership.
 COPY --from=builder --chown=65532:65532 /out/data /data

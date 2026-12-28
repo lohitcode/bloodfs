@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 BloodFS contributors
 
 /// S3 error model: HTTP status + S3 error code + message. Messages are informative only;
-/// codes and statuses are the contract (see PLAN.md / contract/CONTRACT.md).
+/// codes and statuses are the contract.
 namespace core
 
 @derive(std.Eq, std.Show)

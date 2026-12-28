@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 BloodFS contributors
 
 /// Hashing, HMAC, base64/hex and S3 checksum helpers built on Blood's pure std.crypto/std.enc/std.hash.
-/// std.crypto is unaudited and BloodFS is local-dev/CI-only; see SECURITY.md.
+/// std.crypto is unaudited and BloodFS is local-dev/CI-only.
 namespace core
 
 pub fn sha256_raw(data: [u8]) -> [u8; 32] {

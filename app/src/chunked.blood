@@ -4,7 +4,7 @@
 /// Decoder for AWS `aws-chunked` request bodies (`Content-Encoding: aws-chunked`), including
 /// unsigned trailers such as `x-amz-checksum-crc64nvme` sent by modern AWS SDKs.
 /// Chunk signatures (`;chunk-signature=...`) and unknown chunk extensions are tolerated and not
-/// verified (local-dev scope; see SECURITY.md).
+/// verified (local-dev scope).
 namespace bloodfs
 
 pub struct ChunkedResult {

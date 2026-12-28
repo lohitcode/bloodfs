@@ -87,20 +87,10 @@ jobs:
           BLOOD_CPU=generic BLOOD_OBJ_CACHE=0 blood --frozen build --release bloodfs.main -o "dist/bloodfs-${VERSION}-linux-x86_64"
           ./dist/bloodfs-${VERSION}-linux-x86_64 version
 
-      - name: Contract tests (if present)
-        run: |
-          set -euo pipefail
-          VERSION="${{ steps.version.outputs.version }}"
-          if [ -f tests/contract/run.sh ]; then
-            BLOODFS_BIN="$PWD/dist/bloodfs-${VERSION}-linux-x86_64" bash tests/contract/run.sh
-          else
-            echo "::notice::tests/contract/run.sh is not present yet; skipping contract tests"
-          fi
-
       - name: Stage license files with binary
         run: |
           set -euo pipefail
-          cp LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt dist/
+          cp LICENSE dist/
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -241,7 +231,7 @@ jobs:
           sha256sum \
             "bloodfs-${VERSION}-linux-x86_64" \
             "bloodfs-${VERSION}-src.tar.gz" \
-            LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt \
+            LICENSE \
             > SHA256SUMS.txt
           cat SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt

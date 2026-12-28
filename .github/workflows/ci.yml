@@ -91,16 +91,6 @@ jobs:
             printf '%s\n' "$ldd_out"
           fi
 
-      - name: Contract tests
-        if: matrix.os == 'ubuntu-24.04'
-        run: |
-          set -euo pipefail
-          if [ -f tests/contract/run.sh ]; then
-            BLOODFS_BIN="$PWD/bloodfs" bash tests/contract/run.sh
-          else
-            echo "::notice::tests/contract/run.sh is not present yet; skipping contract tests"
-          fi
-
       - name: Upload binary
         if: matrix.os == 'ubuntu-24.04'
         uses: actions/upload-artifact@v4

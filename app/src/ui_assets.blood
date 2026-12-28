@@ -8,7 +8,7 @@ namespace bloodfs
 
 pub const THEME_SCRIPT: str = r##"(function(){try{var t=localStorage.getItem('bloodfs.theme');if(t==='dark'||t==='light'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}document.documentElement.classList.add('is-booting');})();"##
 
-pub const FAVICON_SVG: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="8" fill="#b4232c"/><path d="M16 6.5c3.4 4.8 6.6 7.8 6.6 12a6.6 6.6 0 0 1-13.2 0c0-4.2 3.2-7.2 6.6-12z" fill="#ffffff"/><circle cx="13.8" cy="19.8" r="1.7" fill="#b4232c"/></svg>"##
+pub const FAVICON_SVG: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><defs><clipPath id="dc"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z"/></clipPath></defs><g transform="translate(128 128) scale(0.53) translate(-512 -523.2)"><g clip-path="url(#dc)"><path d="M 494.75 307.37 A 20.0 20.0 0 0 1 529.25 307.37 L 648.24 509.99 A 158.0 158.0 0 1 1 375.76 509.99 Z" fill="#3b0a12"/><path transform="translate(512 724) scale(0.184 -0.184) translate(-914.5 0)" d="M78 0L78 1760L782 1760L782 1417L432 1417L432 1137L764 1137L764 798L432 798L432 0Z M1341 -16Q1100 -16 994 104Q887 224 887 486L887 658L1235 658L1235 438Q1235 377 1254 342Q1272 308 1318 308Q1366 308 1384 336Q1403 364 1403 428Q1403 509 1387 564Q1371 618 1332 668Q1292 717 1222 783L1064 933Q887 1100 887 1315Q887 1540 992 1658Q1096 1776 1294 1776Q1536 1776 1638 1647Q1739 1518 1739 1255L1381 1255L1381 1376Q1381 1412 1360 1432Q1340 1452 1305 1452Q1263 1452 1244 1428Q1224 1405 1224 1368Q1224 1331 1244 1288Q1264 1245 1323 1189L1526 994Q1587 936 1638 872Q1689 807 1720 722Q1751 636 1751 513Q1751 265 1660 124Q1568 -16 1341 -16Z" fill="#dc1f3a"/></g></g></svg>"##
 
 /// Console stylesheet, served at `/assets/app.css`.
 pub const APP_CSS: str = r##"/* bloodfs console — Clean Workbench (Blood Red).
@@ -337,10 +337,9 @@ html.is-booting.is-boot-done .workbench { opacity: 1; }
 .wordmark:hover { text-decoration: none; opacity: 0.85; }
 .brand-mark {
   display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 3px;
-  background: var(--primary);
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
   flex: none;
 }
 .topbar-meta {
@@ -3132,7 +3131,7 @@ pub const APP_JS: str = r##"/* bloodfs console — vanilla JS, no dependencies, 
     setText('sidebar-version', 'v' + info.version + ' · blood ' + info.blood);
     var dot = $('wb-status-dot');
     if (dot) dot.classList.remove('offline');
-    document.title = 'bloodfs ' + info.version + ' — local S3/R2 console';
+    document.title = 'bloodfs';
   }
 
   async function refreshState(silent) {
