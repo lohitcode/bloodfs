@@ -1,0 +1,103 @@
+[bench 04:20:10] BloodFS vs local-s3 benchmark — suite=quick, harness 1.0.0
+[bench 04:20:10] host: Apple M1 Pro / 8 logical cores / 27.3 / docker 29.10.2
+[bench 04:20:10] output: /Users/lohit/Desktop/BloodFS/benchmarks/results/20261227-225009.json
+[bench 04:20:10] === BloodFS: starting benchmark (docker mode, bloodfs:bench) ===
+[bench 04:20:14] BloodFS: metadata collected (image bloodfs@sha256:ddd1870ee4ee4)
+[bench 04:20:14] BloodFS: cold start 1/5 ...
+[bench 04:20:14] BloodFS: cold start 1/5: 155.8 ms
+[bench 04:20:14] BloodFS: cold start 2/5 ...
+[bench 04:20:15] BloodFS: cold start 2/5: 213.3 ms
+[bench 04:20:15] BloodFS: cold start 3/5 ...
+[bench 04:20:15] BloodFS: cold start 3/5: 146.4 ms
+[bench 04:20:15] BloodFS: cold start 4/5 ...
+[bench 04:20:15] BloodFS: cold start 4/5: 134.2 ms
+[bench 04:20:16] BloodFS: cold start 5/5 ...
+[bench 04:20:16] BloodFS: cold start 5/5: 143.6 ms
+[bench 04:20:16] BloodFS: idle sampling (5 s) ...
+[bench 04:20:22] BloodFS: idle: VmRSS=n/a, docker stats mem=1.738MiB / 1GiB, cpu(cgroup 2s)=None
+[bench 04:20:22] BloodFS: feature matrix ...
+[bench 04:20:26] BloodFS: feature matrix: 19/20 pass
+[bench 04:20:26] BloodFS: load phase (quick) ...
+[bench 04:20:27]   seeded 1000/1000 keys in 1.4s
+[bench 04:20:28]   small_put_1k_c1: 508.7 ops/s  MiB/s=0.5  p50=1.82ms p95=2.92ms  ok=300/300
+[bench 04:20:29]   small_put_1k_c8: 752.6 ops/s  MiB/s=0.7  p50=8.78ms p95=17.77ms  ok=1200/1200
+[bench 04:20:33]   small_put_1k_c32: 790.3 ops/s  MiB/s=0.8  p50=38.28ms p95=52.38ms  ok=2560/2560
+[bench 04:20:33]   small_get_1k_c1: 1154.5 ops/s  MiB/s=1.1  p50=0.81ms p95=1.18ms  ok=300/300
+[bench 04:20:34]   small_get_1k_c8: 2807.4 ops/s  MiB/s=2.7  p50=2.13ms p95=4.47ms  ok=1200/1200
+[bench 04:20:35]   small_get_1k_c32: 2879.2 ops/s  MiB/s=2.8  p50=10.43ms p95=20.12ms  ok=2560/2560
+[bench 04:20:36]   large_put_8m_c1: 12.1 ops/s  MiB/s=96.8  p50=79.94ms p95=117.88ms  ok=12/12
+[bench 04:20:38]   large_put_8m_c8: 17.2 ops/s  MiB/s=137.5  p50=416.44ms p95=656.53ms  ok=32/32
+[bench 04:20:45]   large_put_8m_c32: 15.4 ops/s  MiB/s=123.6  p50=1882.74ms p95=2645.79ms  ok=64/64
+[bench 04:20:46]   large_get_8m_c1: 19.9 ops/s  MiB/s=159.0  p50=49.77ms p95=58.21ms  ok=12/12
+[bench 04:20:48]   large_get_8m_c8: 22.8 ops/s  MiB/s=182.3  p50=340.89ms p95=395.75ms  ok=32/32
+[bench 04:20:52]   large_get_8m_c32: 20.0 ops/s  MiB/s=159.7  p50=1534.99ms p95=1794.96ms  ok=64/64
+[bench 04:20:53]   list_1000_c1: 241.9 ops/s  ops/s  p50=3.92ms p95=5.40ms  ok=30/30
+[bench 04:20:53]   list_1000_c8: 341.4 ops/s  ops/s  p50=20.16ms p95=40.44ms  ok=32/32
+[bench 04:20:54]   multipart_15m: 5.1 ops/s  MiB/s=76.1  p50=186.36ms p95=216.43ms  ok=4/4
+[bench 04:20:55]   delete_c8: 1657.5 ops/s  ops/s  p50=4.07ms p95=8.43ms  ok=1000/1000
+[bench 04:20:55] BloodFS: settle (3 s) and after-load snapshot ...
+[bench 04:20:59] BloodFS: during load: peak RSS=371.50 MiB, peak CPU=68.35% (14 samples)
+[bench 04:21:00] === local-s3: starting benchmark (docker mode, ghcr.io/shyim/local-s3:latest) ===
+[bench 04:21:06] local-s3: metadata collected (image ghcr.io/shyim/local-s3@sha25)
+[bench 04:21:06] local-s3: cold start 1/5 ...
+[bench 04:21:06] local-s3: cold start 1/5: 176.2 ms
+[bench 04:21:06] local-s3: cold start 2/5 ...
+[bench 04:21:07] local-s3: cold start 2/5: 145.1 ms
+[bench 04:21:07] local-s3: cold start 3/5 ...
+[bench 04:21:07] local-s3: cold start 3/5: 138.3 ms
+[bench 04:21:07] local-s3: cold start 4/5 ...
+[bench 04:21:08] local-s3: cold start 4/5: 443.6 ms
+[bench 04:21:08] local-s3: cold start 5/5 ...
+[bench 04:21:08] local-s3: cold start 5/5: 147.4 ms
+[bench 04:21:08] local-s3: idle sampling (5 s) ...
+[bench 04:21:16] local-s3: idle: VmRSS=10.63 MiB, docker stats mem=5.934MiB / 1GiB, cpu(cgroup 2s)=0.906
+[bench 04:21:16] local-s3: feature matrix ...
+[bench 04:21:21] local-s3: feature matrix: 17/20 pass
+[bench 04:21:21] local-s3: load phase (quick) ...
+[bench 04:21:23]   seeded 1000/1000 keys in 1.4s
+[bench 04:21:24]   small_put_1k_c1: 365.5 ops/s  MiB/s=0.4  p50=2.42ms p95=4.26ms  ok=300/300
+[bench 04:21:26]   small_put_1k_c8: 578.2 ops/s  MiB/s=0.6  p50=13.41ms p95=17.91ms  ok=1200/1200
+[bench 04:21:30]   small_put_1k_c32: 566.1 ops/s  MiB/s=0.6  p50=54.92ms p95=66.47ms  ok=2289/2289  [time cap]
+[bench 04:21:31]   small_get_1k_c1: 591.9 ops/s  MiB/s=0.6  p50=1.56ms p95=2.32ms  ok=300/300
+[bench 04:21:32]   small_get_1k_c8: 1886.2 ops/s  MiB/s=1.8  p50=3.97ms p95=6.82ms  ok=1200/1200
+[bench 04:21:33]   small_get_1k_c32: 2085.7 ops/s  MiB/s=2.0  p50=14.38ms p95=27.91ms  ok=2560/2560
+[bench 04:21:34]   large_put_8m_c1: 14.5 ops/s  MiB/s=115.8  p50=68.32ms p95=73.83ms  ok=12/12
+[bench 04:21:36]   large_put_8m_c8: 23.4 ops/s  MiB/s=187.4  p50=329.97ms p95=415.50ms  ok=32/32
+[bench 04:21:41]   large_put_8m_c32: 18.8 ops/s  MiB/s=150.0  p50=1352.26ms p95=2937.89ms  ok=64/64
+[bench 04:21:42]   large_get_8m_c1: 16.6 ops/s  MiB/s=132.5  p50=48.41ms p95=188.04ms  ok=12/12
+[bench 04:21:44]   large_get_8m_c8: 18.4 ops/s  MiB/s=147.5  p50=395.20ms p95=579.43ms  ok=32/32
+[bench 04:21:48]   large_get_8m_c32: 24.8 ops/s  MiB/s=198.3  p50=1244.97ms p95=1386.14ms  ok=64/64
+[bench 04:21:49]   list_1000_c1: 93.2 ops/s  ops/s  p50=10.38ms p95=13.57ms  ok=30/30
+[bench 04:21:49]   list_1000_c8: 201.8 ops/s  ops/s  p50=32.72ms p95=52.36ms  ok=32/32
+[bench 04:21:50]   multipart_15m: 6.6 ops/s  MiB/s=99.3  p50=150.79ms p95=152.29ms  ok=4/4
+[bench 04:21:51]   delete_c8: 1210.1 ops/s  ops/s  p50=6.35ms p95=8.66ms  ok=1000/1000
+[bench 04:21:52] local-s3: settle (3 s) and after-load snapshot ...
+[bench 04:21:57] local-s3: during load: peak RSS=115.20 MiB, peak CPU=93.0% (14 samples)
+[bench 04:21:57] wrote /Users/lohit/Desktop/BloodFS/benchmarks/RESULTS.md
+[bench 04:21:57] wrote /Users/lohit/Desktop/BloodFS/benchmarks/COMPARISON-DRAFT.md
+[bench 04:21:57] wrote /Users/lohit/Desktop/BloodFS/benchmarks/results/20261227-225009.json (107.8 s total)
+[bench 04:21:57] headline (BloodFS vs local-s3):
+[bench 04:21:57]   Image size — compressed: 10.00 MB vs 7.56 MB  [1.32×]
+[bench 04:21:57]   Image size — uncompressed: 50.68 MB vs 25.65 MB  [1.98×]
+[bench 04:21:57]   Cold start to ready — median: 146.4 ms vs 147.4 ms  [0.99×]
+[bench 04:21:57]   Idle memory — docker stats working set: 1.74 MiB vs 5.93 MiB  [0.29×]
+[bench 04:21:57]   Idle CPU — docker stats: 0.08 % vs 0.00 %  [—]
+[bench 04:21:57]   Peak RSS under load — docker stats working set: 371.50 MiB vs 115.20 MiB  [3.22×]
+[bench 04:21:57]   Peak CPU under load — docker stats (≈1 s window): 68.3 % vs 93.0 %  [0.73×]
+[bench 04:21:57]   PUT 1 KiB, c=1: 508.7 ops/s vs 365.5 ops/s  [1.39×]
+[bench 04:21:57]   PUT 1 KiB, c=8: 752.6 ops/s vs 578.2 ops/s  [1.30×]
+[bench 04:21:57]   PUT 1 KiB, c=32: 790.3 ops/s vs 566.1 ops/s  [1.40×]
+[bench 04:21:57]   GET 1 KiB, c=1: 1,154.5 ops/s vs 591.9 ops/s  [1.95×]
+[bench 04:21:57]   GET 1 KiB, c=8: 2,807.4 ops/s vs 1,886.2 ops/s  [1.49×]
+[bench 04:21:57]   GET 1 KiB, c=32: 2,879.2 ops/s vs 2,085.7 ops/s  [1.38×]
+[bench 04:21:57]   PUT 8 MiB, c=1: 96.82 MiB/s vs 115.82 MiB/s  [0.84×]
+[bench 04:21:57]   PUT 8 MiB, c=8: 137.48 MiB/s vs 187.36 MiB/s  [0.73×]
+[bench 04:21:57]   PUT 8 MiB, c=32: 123.56 MiB/s vs 149.97 MiB/s  [0.82×]
+[bench 04:21:57]   GET 8 MiB, c=1: 159.01 MiB/s vs 132.45 MiB/s  [1.20×]
+[bench 04:21:57]   GET 8 MiB, c=8: 182.27 MiB/s vs 147.50 MiB/s  [1.24×]
+[bench 04:21:57]   GET 8 MiB, c=32: 159.68 MiB/s vs 198.27 MiB/s  [0.81×]
+[bench 04:21:57]   ListObjectsV2 (1000 keys/page), c=1: 241.9 ops/s vs 93.2 ops/s  [2.60×]
+[bench 04:21:57]   ListObjectsV2 (1000 keys/page), c=8: 341.4 ops/s vs 201.8 ops/s  [1.69×]
+[bench 04:21:57]   Multipart upload (3 × 5 MiB), sequential: 76.09 MiB/s vs 99.30 MiB/s  [0.77×]
+[bench 04:21:57]   DELETE 1 KiB objects, c=8: 1,657.5 ops/s vs 1,210.1 ops/s  [1.37×]
+[bench 04:21:57]   Feature checks passed: 19 vs 17  [1.12×]
