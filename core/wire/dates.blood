@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Pure calendar math and S3/SigV4 timestamp formatting.
+/// No clock access: callers pass Unix epoch seconds.
+namespace core
+
+@derive(std.Eq, std.Show, Copy)
+pub struct Civil {
+    pub year: i64
+    pub month: u64
+    pub day: u64
+    pub hour: u64
+    pub minute: u64
+    pub second: u64
+    /// 0 = Sunday .. 6 = Saturday
+    pub weekday: u64
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q: i64 = a / b
+    let r: i64 = a % b
+    if r != 0 && a < 0 { q - 1 } else { q }
+}
+
+fn positive_mod(a: i64, b: i64) -> i64 {
+    let r: i64 = a % b
+    if r < 0 { r + b } else { r }
+}
+
+/// Converts Unix epoch seconds (UTC) into a civil date-time (Howard Hinnant's algorithm).
+pub fn civil_from_epoch(epoch_secs: i64) -> Civil {
+    let days: i64 = floor_div(epoch_secs, 86400)
+    let secs: u64 = (epoch_secs - days * 86400).to_u64()
+    let z: i64 = days + 719468
+    let era: i64 = floor_div(z, 146097)
+    let doe: i64 = z - era * 146097
+    let yoe: i64 = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y: i64 = yoe + era * 400
+    let doy: i64 = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp: i64 = (5 * doy + 2) / 153
+    let d: i64 = doy - (153 * mp + 2) / 5 + 1
+    let m: i64 = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year: i64 = y + if m <= 2 { 1 } else { 0 }
+    let weekday: u64 = positive_mod(days + 4, 7).to_u64()
+    Civil {
+        year,
+        month: m.to_u64(),
+        day: d.to_u64(),
+        hour: secs / 3600,
+        minute: (secs / 60) % 60,
+        second: secs % 60,
+        weekday,
+    }
+}
+
+/// Converts a UTC civil date-time into Unix epoch seconds.
+pub fn epoch_from_civil(year: i64, month: u64, day: u64, hour: u64, minute: u64, second: u64) -> i64 {
+    let m: i64 = month.to_i64()
+    let y: i64 = if m <= 2 { year - 1 } else { year }
+    let era: i64 = floor_div(y, 400)
+    let yoe: i64 = y - era * 400
+    let mp: i64 = if m > 2 { m - 3 } else { m + 9 }
+    let doy: i64 = (153 * mp + 2) / 5 + day.to_i64() - 1
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days: i64 = era * 146097 + doe - 719468
+    days * 86400 + hour.to_i64() * 3600 + minute.to_i64() * 60 + second.to_i64()
+}
+
+priv fn weekday_name(w: u64) -> str {
+    match w {
+        0 => "Sun"
+        1 => "Mon"
+        2 => "Tue"
+        3 => "Wed"
+        4 => "Thu"
+        5 => "Fri"
+        _ => "Sat"
+    }
+}
+
+priv fn month_name(m: u64) -> str {
+    match m {
+        1 => "Jan"
+        2 => "Feb"
+        3 => "Mar"
+        4 => "Apr"
+        5 => "May"
+        6 => "Jun"
+        7 => "Jul"
+        8 => "Aug"
+        9 => "Sep"
+        10 => "Oct"
+        11 => "Nov"
+        _ => "Dec"
+    }
+}
+
+priv fn push_2(mut out: str, n: u64) {
+    out.push("${(n / 10) % 10}")
+    out.push("${n % 10}")
+}
+
+priv fn push_4(mut out: str, n: i64) {
+    let v: u64 = if n < 0 { 0 } else { n.to_u64() % 10000 }
+    out.push("${v / 1000}")
+    out.push("${(v / 100) % 10}")
+    out.push("${(v / 10) % 10}")
+    out.push("${v % 10}")
+}
+
+/// IMF-fixdate for HTTP headers and ListBuckets/CopyObject XML, e.g. `Sun, 27 Dec 2026 16:59:40 GMT`.
+pub fn http_date(epoch_secs: i64) -> str {
+    let c: Civil = civil_from_epoch(epoch_secs)
+    let out: str = ""
+    out.push(weekday_name(c.weekday))
+    out.push(", ")
+    push_2(mut out, c.day)
+    out.push(" ")
+    out.push(month_name(c.month))
+    out.push(" ")
+    push_4(mut out, c.year)
+    out.push(" ")
+    push_2(mut out, c.hour)
+    out.push(":")
+    push_2(mut out, c.minute)
+    out.push(":")
+    push_2(mut out, c.second)
+    out.push(" GMT")
+    out
+}
+
+/// ISO-8601 timestamp with milliseconds used by S3 XML bodies, e.g. `2026-12-27T10:12:03.000Z`.
+pub fn iso8601(epoch_secs: i64) -> str {
+    let c: Civil = civil_from_epoch(epoch_secs)
+    let out: str = ""
+    push_4(mut out, c.year)
+    out.push("-")
+    push_2(mut out, c.month)
+    out.push("-")
+    push_2(mut out, c.day)
+    out.push("T")
+    push_2(mut out, c.hour)
+    out.push(":")
+    push_2(mut out, c.minute)
+    out.push(":")
+    push_2(mut out, c.second)
+    out.push(".000Z")
+    out
+}
+
+/// SigV4 `x-amz-date` value, e.g. `20261227T161234Z`.
+pub fn amz_date(epoch_secs: i64) -> str {
+    let c: Civil = civil_from_epoch(epoch_secs)
+    let out: str = ""
+    push_4(mut out, c.year)
+    push_2(mut out, c.month)
+    push_2(mut out, c.day)
+    out.push("T")
+    push_2(mut out, c.hour)
+    push_2(mut out, c.minute)
+    push_2(mut out, c.second)
+    out.push("Z")
+    out
+}
+
+/// SigV4 credential-scope date, e.g. `20261227`.
+pub fn date_stamp(epoch_secs: i64) -> str {
+    let c: Civil = civil_from_epoch(epoch_secs)
+    let out: str = ""
+    push_4(mut out, c.year)
+    push_2(mut out, c.month)
+    push_2(mut out, c.day)
+    out
+}
+
+priv fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+/// Number of days in `month` (1..=12) for Gregorian `year`. Returns 0 for invalid months.
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if is_leap_year(year) { 29 } else { 28 }
+        _ => 0
+    }
+}
+
+priv fn weekday_from_name(s: str) -> Option<u64> {
+    if s == "Sun" { return .Some(0) }
+    if s == "Mon" { return .Some(1) }
+    if s == "Tue" { return .Some(2) }
+    if s == "Wed" { return .Some(3) }
+    if s == "Thu" { return .Some(4) }
+    if s == "Fri" { return .Some(5) }
+    if s == "Sat" { return .Some(6) }
+    .None
+}
+
+priv fn month_from_name(s: str) -> Option<u64> {
+    if s == "Jan" { return .Some(1) }
+    if s == "Feb" { return .Some(2) }
+    if s == "Mar" { return .Some(3) }
+    if s == "Apr" { return .Some(4) }
+    if s == "May" { return .Some(5) }
+    if s == "Jun" { return .Some(6) }
+    if s == "Jul" { return .Some(7) }
+    if s == "Aug" { return .Some(8) }
+    if s == "Sep" { return .Some(9) }
+    if s == "Oct" { return .Some(10) }
+    if s == "Nov" { return .Some(11) }
+    if s == "Dec" { return .Some(12) }
+    .None
+}
+
+/// Parses an IMF-fixdate (`Sun, 27 Dec 2026 16:59:40 GMT`) into epoch seconds.
+/// Also accepts the asctime variant (`Sun Dec 27 16:59:40 2026`).
+pub fn parse_http_date(input: str) -> Option<i64> {
+    let s: str = input.trim()
+    let parts: Vec<str> = s.split(" ")
+    // Drop empty pieces caused by repeated spaces.
+    let toks: Vec<str> = []
+    for p in parts {
+        if !p.is_empty() { toks.push(p.clone()) }
+    }
+    // IMF-fixdate: ["Sun,", "27", "Dec", "2026", "16:59:40", "GMT"]
+    if toks.len() == 6 && toks[5] == "GMT" {
+        let wd: str = toks[0]
+        if wd.len() != 4 || wd.byte(3) != ',' { return .None }
+        if weekday_from_name(wd[0..3].clone()) is .None { return .None }
+        if (toks[1].len() != 1 && toks[1].len() != 2) || !wire_all_ascii_digits(toks[1]) { return .None }
+        if toks[3].len() != 4 || !wire_all_ascii_digits(toks[3]) { return .None }
+        let day: u64 = try { std.num.parse_u64(toks[1])? } catch { _ => return .None }
+        let .Some(month) = month_from_name(toks[2]) else { return .None }
+        let year: i64 = try { std.num.parse_i64(toks[3])? } catch { _ => return .None }
+        let .Some(hms) = parse_hms(toks[4]) else { return .None }
+        let (hour, minute, second) = hms
+        if year < 1970 || year > 9999 { return .None }
+        if day < 1 || day.to_i64() > days_in_month(year, month.to_i64()) { return .None }
+        return .Some(epoch_from_civil(year, month, day, hour, minute, second))
+    }
+    // asctime: ["Sun", "Dec", "27", "16:59:40", "2026"]
+    if toks.len() == 5 {
+        if weekday_from_name(toks[0]) is .None { return .None }
+        let .Some(month) = month_from_name(toks[1]) else { return .None }
+        if (toks[2].len() != 1 && toks[2].len() != 2) || !wire_all_ascii_digits(toks[2]) { return .None }
+        if toks[4].len() != 4 || !wire_all_ascii_digits(toks[4]) { return .None }
+        let day: u64 = try { std.num.parse_u64(toks[2])? } catch { _ => return .None }
+        let .Some(hms) = parse_hms(toks[3]) else { return .None }
+        let (hour, minute, second) = hms
+        let year: i64 = try { std.num.parse_i64(toks[4])? } catch { _ => return .None }
+        if year < 1970 || year > 9999 { return .None }
+        if day < 1 || day.to_i64() > days_in_month(year, month.to_i64()) { return .None }
+        return .Some(epoch_from_civil(year, month, day, hour, minute, second))
+    }
+    .None
+}
+
+priv fn parse_hms(s: str) -> Option<(u64, u64, u64)> {
+    let p: Vec<str> = s.split(":")
+    if p.len() != 3 { return .None }
+    if p[0].len() != 2 || p[1].len() != 2 || p[2].len() != 2 { return .None }
+    if !wire_all_ascii_digits(p[0]) || !wire_all_ascii_digits(p[1]) || !wire_all_ascii_digits(p[2]) { return .None }
+    let h: u64 = try { std.num.parse_u64(p[0])? } catch { _ => return .None }
+    let m: u64 = try { std.num.parse_u64(p[1])? } catch { _ => return .None }
+    let sec: u64 = try { std.num.parse_u64(p[2])? } catch { _ => return .None }
+    if h > 23 || m > 59 || sec > 59 { return .None }
+    .Some((h, m, sec))
+}
+
+/// Parses a SigV4 `x-amz-date` value (`YYYYMMDDTHHMMSSZ`) into epoch seconds.
+pub fn parse_amz_date(s: str) -> Option<i64> {
+    let v: str = s.trim()
+    if v.len() != 16 { return .None }
+    if v.byte(8) != 'T' || v.byte(15) != 'Z' { return .None }
+    for i in 0..8u64 {
+        let b: u8 = v.byte(i)
+        if b < '0' || b > '9' { return .None }
+    }
+    for i in 9..15u64 {
+        let b: u8 = v.byte(i)
+        if b < '0' || b > '9' { return .None }
+    }
+    let year: i64 = try { std.num.parse_i64(v[0..4].clone())? } catch { _ => return .None }
+    let month: u64 = try { std.num.parse_u64(v[4..6].clone())? } catch { _ => return .None }
+    let day: u64 = try { std.num.parse_u64(v[6..8].clone())? } catch { _ => return .None }
+    let hour: u64 = try { std.num.parse_u64(v[9..11].clone())? } catch { _ => return .None }
+    let minute: u64 = try { std.num.parse_u64(v[11..13].clone())? } catch { _ => return .None }
+    let second: u64 = try { std.num.parse_u64(v[13..15].clone())? } catch { _ => return .None }
+    if year < 1970 || year > 9999 { return .None }
+    if month < 1 || month > 12 { return .None }
+    if day < 1 || day.to_i64() > days_in_month(year, month.to_i64()) { return .None }
+    if hour > 23 || minute > 59 { return .None }
+    if second > 59 && !(hour == 23 && minute == 59 && second == 60) { return .None }
+    .Some(epoch_from_civil(year, month, day, hour, minute, second))
+}

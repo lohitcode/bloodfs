@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Shared server state: the storage engine, counters and the bounded request-log ring.
+/// The same state backs the S3 data plane and (in 0.2+) the optional web UI on port 9001.
+namespace bloodfs
+
+pub const LOG_RING_CAPACITY: u64 = 1000
+pub const MAX_LOG_PATH_BYTES: u64 = 512
+pub const SIGV4_DIAG_CAPACITY: u64 = 100
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LogEntry {
+    pub seq: u64
+    pub time: str
+    pub requestId: str
+    pub method: str
+    pub path: str
+    pub status: u16
+    pub bytesSent: u64
+    pub durationMs: u64
+    pub errorCode: str
+}
+
+/// UI-only SigV4 authentication diagnostic snapshot (bounded in-memory ring, never persisted,
+/// never written to stdout, never contains `secret_key`).
+@derive(std.Json, std.Eq, std.Show)
+pub struct SigV4Diag {
+    pub requestId: str
+    pub mode: str
+    pub accessKeyMatched: bool
+    pub r#region: str
+    pub expectedRegion: str
+    pub amzDate: str
+    pub scope: str
+    pub signedHeaders: Vec<str>
+    pub payloadHash: str
+    pub canonicalQuery: str
+    pub canonicalRequest: str
+    pub stringToSign: str
+    pub expectedSignature: str
+    pub providedSignature: str
+    pub reason: str
+}
+
+/// UI-only log enrichment metadata (parallel bounded ring; keeps stdout `LogEntry` schema-pure).
+@derive(std.Json, std.Eq, std.Show)
+pub struct UiLogMeta {
+    pub seq: u64
+    pub bucket: str
+    pub op: str
+    pub category: str
+    pub has_diag: bool
+}
+
+pub struct ServerState {
+    pub store: store.Store
+    pub startedAt: i64
+    pub requests: u64
+    pub logNextSeq: u64
+    pub logs: Vec<LogEntry>
+    pub logHead: u64
+    pub sigv4_diags: Vec<SigV4Diag>
+    pub sigv4_diag_head: u64
+    pub ui_log_meta: Vec<UiLogMeta>
+    pub ui_log_meta_head: u64
+    pub csrf_token: str
+    pub bytesIn: u64
+    pub bytesOut: u64
+    /// Per-request stage timings for `BLOODFS_PROFILE_OPS=1` (nanoseconds).
+    pub prof_auth_ns: u64 = 0
+    pub prof_checksum_ns: u64 = 0
+    pub prof_route_ns: u64 = 0
+}
+
+pub fn new_state(st: store.Store, now: i64) -> ServerState {
+    ServerState {
+        store: st.clone(),
+        startedAt: now,
+        requests: 0,
+        logNextSeq: 0,
+        logs: [],
+        logHead: 0,
+        sigv4_diags: [],
+        sigv4_diag_head: 0,
+        ui_log_meta: [],
+        ui_log_meta_head: 0,
+        csrf_token: "".clone(),
+        bytesIn: 0,
+        bytesOut: 0,
+        prof_auth_ns: 0,
+        prof_checksum_ns: 0,
+        prof_route_ns: 0,
+    }
+}
+
+/// Appends a log entry to the O(1) bounded ring buffer (oldest entries are overwritten past
+/// capacity) and caps `entry.path` at `MAX_LOG_PATH_BYTES`.
+pub fn push_log(mut st: ServerState, entry: LogEntry) {
+    let capped: LogEntry = LogEntry {
+        seq: entry.seq,
+        time: entry.time.clone(),
+        requestId: entry.requestId.clone(),
+        method: entry.method.clone(),
+        path: truncate_utf8(entry.path.clone(), MAX_LOG_PATH_BYTES),
+        status: entry.status,
+        bytesSent: entry.bytesSent,
+        durationMs: entry.durationMs,
+        errorCode: entry.errorCode.clone(),
+    }
+    if st.logs.len() < LOG_RING_CAPACITY {
+        st.logs.push(capped)
+    } else {
+        let idx: u64 = st.logHead
+        let _ = try { st.logs.set(idx, capped)?; true } catch { _ => false }
+        st.logHead = (idx + 1) % LOG_RING_CAPACITY
+    }
+}
+
+/// Appends a UI-only SigV4 diagnostic entry to the O(1) bounded ring buffer.
+pub fn push_sigv4_diag(mut st: ServerState, diag: SigV4Diag) {
+    if st.sigv4_diags.len() < SIGV4_DIAG_CAPACITY {
+        st.sigv4_diags.push(diag.clone())
+    } else {
+        let idx: u64 = st.sigv4_diag_head
+        let _ = try { st.sigv4_diags.set(idx, diag.clone())?; true } catch { _ => false }
+        st.sigv4_diag_head = (idx + 1) % SIGV4_DIAG_CAPACITY
+    }
+}
+
+/// Appends UI-only log enrichment metadata to the O(1) bounded ring buffer.
+pub fn push_ui_log_meta(mut st: ServerState, meta: UiLogMeta) {
+    if st.ui_log_meta.len() < LOG_RING_CAPACITY {
+        st.ui_log_meta.push(meta.clone())
+    } else {
+        let idx: u64 = st.ui_log_meta_head
+        let _ = try { st.ui_log_meta.set(idx, meta.clone())?; true } catch { _ => false }
+        st.ui_log_meta_head = (idx + 1) % LOG_RING_CAPACITY
+    }
+}
+
+/// Returns buffered `LogEntry` items in oldest-to-newest order.
+pub fn ordered_logs(st: ServerState) -> Vec<LogEntry> {
+    let n: u64 = st.logs.len()
+    let out: Vec<LogEntry> = []
+    if n == 0 { return out }
+    let start: u64 = if n < LOG_RING_CAPACITY { 0 } else { st.logHead }
+    for i in 0..n {
+        let idx: u64 = (start + i) % n
+        out.push(st.logs[idx].clone())
+    }
+    out
+}
+
+/// Returns buffered `UiLogMeta` items in oldest-to-newest order.
+pub fn ordered_ui_log_meta(st: ServerState) -> Vec<UiLogMeta> {
+    let n: u64 = st.ui_log_meta.len()
+    let out: Vec<UiLogMeta> = []
+    if n == 0 { return out }
+    let start: u64 = if n < LOG_RING_CAPACITY { 0 } else { st.ui_log_meta_head }
+    for i in 0..n {
+        let idx: u64 = (start + i) % n
+        out.push(st.ui_log_meta[idx].clone())
+    }
+    out
+}
+
+/// Looks up a buffered SigV4 diagnostic entry by 16-hex `requestId`.
+pub fn find_sigv4_diag(st: ServerState, request_id: str) -> Option<SigV4Diag> {
+    for d in st.sigv4_diags {
+        if d.requestId == request_id { return .Some(d.clone()) }
+    }
+    .None
+}
+
+/// Looks up UI-only log enrichment metadata by log sequence number.
+pub fn find_ui_log_meta(st: ServerState, seq: u64) -> Option<UiLogMeta> {
+    for m in st.ui_log_meta {
+        if m.seq == seq { return .Some(m.clone()) }
+    }
+    .None
+}

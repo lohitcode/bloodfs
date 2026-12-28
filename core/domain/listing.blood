@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// ListObjectsV2 / ListObjects (v1) pagination logic. Pure: callers supply entries sorted
+/// bytewise by key. A cursor is the exclusive lower bound for keys in the next page.
+namespace core
+
+pub struct ListEntry {
+    pub key: str
+    pub size: u64
+    pub etag: str
+    pub last_modified: i64
+    pub storage_class: str
+}
+
+pub struct ListResult {
+    pub contents: Vec<ListEntry>
+    pub common_prefixes: Vec<str>
+    pub is_truncated: bool
+    /// Cursor to hand to the next page (`continuation-token` / `NextMarker`). Empty when done.
+    pub next_cursor: str
+    pub key_count: u64
+}
+
+/// Returns the smallest valid UTF-8 string strictly greater than every string starting with
+/// `prefix`, computed by incrementing the last Unicode scalar value < U+10FFFF (skipping the
+/// surrogate range U+D800..=U+DFFF). Returns `None` when `prefix` is empty or all U+10FFFF.
+pub fn prefix_successor(prefix: str) -> Option<str> {
+    let bytes: Vec<u8> = std.bytes.of_str(prefix)
+    let n: u64 = bytes.len()
+    if n == 0 { return .None }
+    let best_start: i64 = -1
+    let best_cp: u32 = 0
+    loop (pos: u64 = 0) {
+        if pos >= n { break }
+        let b0: u8 = bytes[pos]
+        let cp: u32 = 0
+        let width: u64 = 1
+        if b0 < 0x80 {
+            cp = b0.to_u32()
+            width = 1
+        } else if (b0 & 0xE0) == 0xC0 && pos + 1 < n {
+            cp = ((b0 & 0x1F).to_u32() << 6) | (bytes[pos + 1] & 0x3F).to_u32()
+            width = 2
+        } else if (b0 & 0xF0) == 0xE0 && pos + 2 < n {
+            cp = ((b0 & 0x0F).to_u32() << 12) | ((bytes[pos + 1] & 0x3F).to_u32() << 6) | (bytes[pos + 2] & 0x3F).to_u32()
+            width = 3
+        } else if (b0 & 0xF8) == 0xF0 && pos + 3 < n {
+            cp = ((b0 & 0x07).to_u32() << 18) | ((bytes[pos + 1] & 0x3F).to_u32() << 12) | ((bytes[pos + 2] & 0x3F).to_u32() << 6) | (bytes[pos + 3] & 0x3F).to_u32()
+            width = 4
+        } else {
+            return .None
+        }
+        if cp < 0x10FFFF {
+            best_start = pos.to_i64()
+            best_cp = cp
+        }
+        continue(pos + width)
+    }
+    if best_start < 0 { return .None }
+    let next_cp: u32 = if best_cp == 0xD7FF { 0xE000 } else { best_cp + 1 }
+    let cut: u64 = best_start.to_u64()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cut + 4)
+    for i in 0..cut {
+        out.push_byte(bytes[i])
+    }
+    if next_cp <= 0x7F {
+        out.push_byte(next_cp.to_u8())
+    } else if next_cp <= 0x7FF {
+        out.push_byte((0xC0 | (next_cp >> 6)).to_u8())
+        out.push_byte((0x80 | (next_cp & 0x3F)).to_u8())
+    } else if next_cp <= 0xFFFF {
+        out.push_byte((0xE0 | (next_cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((next_cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (next_cp & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (next_cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((next_cp >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((next_cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (next_cp & 0x3F)).to_u8())
+    }
+    try { .Some(out.to_str()?) } catch { _ => .None }
+}
+
+/// Unsigned UTF-8 bytewise comparison: true iff `a > b`.
+priv fn bytes_gt(a: str, b: str) -> bool {
+    let ab: Vec<u8> = std.bytes.of_str(a)
+    let bb: Vec<u8> = std.bytes.of_str(b)
+    let n: u64 = if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    for i in 0..n {
+        if ab[i] != bb[i] { return ab[i] > bb[i] }
+    }
+    ab.len() > bb.len()
+}
+
+pub fn skip_prefix_group(entries: Vec<ListEntry>, from: u64, group_prefix: str) -> u64 {
+    loop (j: u64 = from) {
+        if j >= entries.len() { break j }
+        if !entries[j].key.starts_with(group_prefix) { break j }
+        continue(j + 1)
+    }
+}
+
+/// Pages through `entries` (sorted by key, bytewise) applying prefix, delimiter grouping,
+/// exclusive `cursor` and `max_keys` (already clamped by the caller to 0..=1000).
+/// For a CommonPrefix entry, `next_cursor` is the last key inside the skipped group so the
+/// exclusive cursor check never drops a sibling such as `"dir0"` after `"dir/"` and never
+/// produces invalid UTF-8. `next_cursor` is empty when `is_truncated` is false.
+pub fn list_objects(entries: Vec<ListEntry>, prefix: str, delimiter: str, cursor: str, max_keys: u64) -> ListResult {
+    let contents: Vec<ListEntry> = []
+    let common_prefixes: Vec<str> = []
+    let n: u64 = entries.len()
+    let count: u64 = 0
+    let is_truncated: bool = false
+    let next_cursor: str = ""
+    let use_delim: bool = !delimiter.is_empty()
+    if max_keys == 0 {
+        return ListResult { contents, common_prefixes, is_truncated: false, next_cursor: "", key_count: 0 }
+    }
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let key: str = entries[i].key.clone()
+        if !key.starts_with(prefix) { continue(i + 1) }
+        if !cursor.is_empty() && !bytes_gt(key.clone(), cursor.clone()) { continue(i + 1) }
+        if count >= max_keys {
+            is_truncated = true
+            break
+        }
+        if use_delim {
+            let rest: str = key[prefix.len()..key.len()].clone()
+            let found: Option<u64> = try { .Some(rest.find(delimiter)?) } catch { _ => .None }
+            if found is .Some(pos) {
+                let cp_end: u64 = prefix.len() + pos + delimiter.len()
+                let cp: str = key[0..cp_end].clone()
+                let next_i: u64 = skip_prefix_group(entries, i + 1, cp.clone())
+                common_prefixes.push(cp.clone())
+                count += 1
+                next_cursor = entries[next_i - 1].key.clone()
+                continue(next_i)
+            }
+        }
+        contents.push(entries[i].clone())
+        count += 1
+        next_cursor = key.clone()
+        continue(i + 1)
+    }
+    let final_cursor: str = if is_truncated { next_cursor } else { "".clone() }
+    ListResult {
+        contents,
+        common_prefixes,
+        is_truncated,
+        next_cursor: final_cursor,
+        key_count: count,
+    }
+}

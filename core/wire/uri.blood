@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// URI percent-encoding/decoding and query-string helpers (RFC 3986) with S3 semantics.
+namespace core
+
+pub fn ascii_lower(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn wire_all_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+pub fn is_uri_unreserved(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+}
+
+pub fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// RFC 3986 percent-encoding over raw bytes. `/` is kept when `encode_slash` is false.
+pub fn percent_encode_bytes(bytes: [u8], encode_slash: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len)
+    let hex: Vec<u8> = std.bytes.of_str("0123456789ABCDEF")
+    for b in bytes {
+        if is_uri_unreserved(b) || (!encode_slash && b == '/') {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex[(b >> 4).to_u64()])
+            out.push_byte(hex[(b & 0x0F).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// RFC 3986 percent-encoding. `/` is kept when `encode_slash` is false (object keys, paths).
+pub fn percent_encode(s: str, encode_slash: bool) -> str {
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    percent_encode_bytes(bytes.view_of(), encode_slash)
+}
+
+/// Decodes valid `%XX` escapes into raw bytes. Invalid escapes are kept verbatim. `+` stays literal.
+pub fn percent_decode_bytes(s: str) -> Vec<u8> {
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
+    let n: u64 = bytes.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b: u8 = bytes[i]
+        if b == '%' && i + 2 < n {
+            let hi: Option<u8> = hex_nibble(bytes[i + 1])
+            let lo: Option<u8> = hex_nibble(bytes[i + 2])
+            if hi is .Some(h) && lo is .Some(l) {
+                out.push_byte((h << 4) | l)
+                continue(i + 3)
+            }
+        }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    out.into_vec()
+}
+
+/// Decodes `%XX` escapes and validates the result as UTF-8.
+/// Invalid escapes are kept verbatim; `+` stays literal. Returns `.None` on invalid UTF-8.
+pub fn percent_decode_checked(s: str) -> Option<str> {
+    let raw: Vec<u8> = percent_decode_bytes(s)
+    try {
+        .Some(std.bytes.to_str(raw.view_of())?)
+    } catch {
+        _ => .None
+    }
+}
+
+/// Decodes `%XX` escapes. Invalid escapes are kept verbatim. `+` stays literal.
+pub fn percent_decode(s: str) -> str {
+    percent_decode_checked(s) ?? ""
+}
+
+pub fn split_target(target: str) -> (str, str) {
+    let idx: Option<u64> = try { .Some(target.find("?")?) } catch { _ => .None }
+    if idx is .Some(at) {
+        let path: str = target[0..at].clone()
+        return (path, target[at + 1..target.len].clone())
+    }
+    (target.clone(), "")
+}
+
+/// Finds a query parameter (decoded name and value). `+` is literal; empty values yield Some("").
+pub fn query_get(query: str, name: str) -> Option<str> {
+    if query.is_empty() { return .None }
+    let pairs: Vec<str> = query.split("&")
+    for pair in pairs {
+        if !pair.is_empty() {
+            let eq: Option<u64> = try { .Some(pair.find("=")?) } catch { _ => .None }
+            if eq is .Some(at) {
+                let raw_name: str = pair[0..at].clone()
+                if percent_decode(raw_name) == name {
+                    let raw_value: str = pair[at + 1..pair.len].clone()
+                    return .Some(percent_decode(raw_value))
+                }
+            } else {
+                if percent_decode(pair) == name {
+                    return .Some("".clone())
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn query_has(query: str, name: str) -> bool {
+    query_get(query, name) is .Some(_)
+}
+
+/// Decomposes a raw path into path segments (leading empty segment dropped).
+/// `"/bucket/a/b"` -> `["bucket", "a", "b"]`; `"/bucket/"` -> `["bucket", ""]`.
+/// Does not decode or normalize.
+pub fn path_segments(path: str) -> Vec<str> {
+    let rel: str = if path.starts_with("/") { path[1..path.len].clone() } else { path.clone() }
+    let parts: Vec<str> = rel.split("/")
+    parts
+}

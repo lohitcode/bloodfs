@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Configuration: defaults, then BLOODFS_* environment variables, then CLI flags.
+/// Environment variable names and defaults are part of the public contract (see PLAN.md).
+namespace bloodfs
+
+pub const DEFAULT_ACCESS_KEY: str = "bloodfs"
+pub const DEFAULT_SECRET_KEY: str = "bloodfs-dev-secret"
+pub const DEFAULT_PORT: u16 = 9000
+pub const DEFAULT_HOST: str = "127.0.0.1"
+pub const DEFAULT_MAX_BODY: u64 = 64 * 1024 * 1024
+pub const DEFAULT_MAX_HEAD: u64 = 16384
+pub const DEFAULT_MAX_HEADERS: u64 = 64
+pub const DEFAULT_SKEW_SECONDS: i64 = 900
+
+@derive(std.Eq, std.Show)
+pub struct Config {
+    pub command: str
+    pub profile: core.Profile
+    pub access_key: str
+    pub secret_key: str
+    /// Configured region; empty means the profile default (us-east-1 for s3, auto for r2).
+    pub signing_region: str
+    pub data_dir: str
+    pub memory: bool
+    pub host: str
+    pub port: u16
+    pub buckets: Vec<str>
+    pub log_format: str
+    pub max_body: u64
+    pub max_head: u64
+    pub max_headers: u64
+    pub skew_seconds: i64
+    pub json: bool
+    pub auto_migrate: bool
+    pub ui: bool
+    pub ui_port: u16
+    pub error: str
+    pub public_endpoint: str = ""
+    /// Metadata/payload flush strength (`--durability`, env `BLOODFS_DURABILITY`).
+    pub durability: store.Durability = .Ordered
+    /// Emit per-request stage timings (`BLOODFS_PROFILE_OPS=1`). Diagnostic only.
+    pub profile_ops: bool = false
+}
+
+pub fn parse_durability(raw: str) -> Option<store.Durability> {
+    let l: str = core.ascii_lower(raw.trim())
+    if l == "strict" { return .Some(.Strict) }
+    if l == "ordered" { return .Some(.Ordered) }
+    if l == "relaxed" { return .Some(.Relaxed) }
+    .None
+}
+
+pub fn durability_name(d: store.Durability) -> str {
+    match d {
+        .Strict => "strict".clone()
+        .Ordered => "ordered".clone()
+        .Relaxed => "relaxed".clone()
+    }
+}
+
+fn env_str(name: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) { return v.clone() }
+    fallback.clone()
+}
+
+pub fn is_valid_host(value: str) -> bool {
+    value == "0.0.0.0" || value == "127.0.0.1" || value == "localhost" || value.is_empty()
+}
+
+pub fn normalize_host(value: str) -> str {
+    if value.is_empty() { DEFAULT_HOST.clone() } else { value.clone() }
+}
+
+pub fn parse_port(raw: str) -> Option<u16> {
+    let t: str = raw.trim().clone()
+    let .Some(n) = parse_strict_u64(t) else { return .None }
+    if n == 0 || n > 65535 { return .None }
+    .Some(n.to_u16())
+}
+
+pub fn parse_ui_flag(raw: str) -> Option<bool> {
+    let l: str = core.ascii_lower(raw.trim())
+    if l == "on" || l == "1" || l == "true" || l == "yes" { return .Some(true) }
+    if l == "off" || l == "0" || l == "false" || l == "no" { return .Some(false) }
+    .None
+}
+
+fn is_valid_domain_host(h: str) -> bool {
+    if h.is_empty() { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(h)
+    for b in bytes {
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+fn is_valid_ipv6_host(h: str) -> bool {
+    if h.len() < 3 || !h.starts_with("[") || !h.ends_with("]") { return false }
+    let inner: str = h[1..h.len - 1].clone()
+    if inner.is_empty() { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(inner)
+    for b in bytes {
+        let ok: bool = (b >= 'a' && b <= 'f') || (b >= '0' && b <= '9') || b == ':' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Validates `BLOODFS_PUBLIC_ENDPOINT` / `--public-endpoint`: `http` or `https` scheme,
+/// host and optional port (`1..=65535`), with no path, query, fragment, or userinfo.
+/// Returns `(scheme, host_no_port, authority)`.
+pub fn parse_public_endpoint(raw: str) -> Option<(str, str, str)> {
+    let t: str = raw.trim().clone()
+    if t.is_empty() || contains_ctl_or_nul(t.clone()) { return .None }
+    let sep: Option<u64> = try { .Some(t.find("://")?) } catch { _ => .None }
+    let .Some(s_at) = sep else { return .None }
+    let scheme: str = core.ascii_lower(t[0..s_at].clone())
+    if scheme != "http" && scheme != "https" { return .None }
+    let auth: str = core.ascii_lower(t[s_at + 3..t.len].clone())
+    if auth.is_empty() { return .None }
+    if auth.contains("/") || auth.contains("?") || auth.contains("#") || auth.contains("@") || auth.contains(" ") || auth.contains("\t") {
+        return .None
+    }
+    let host: str = ""
+    if auth.starts_with("[") {
+        let rb: Option<u64> = try { .Some(auth.find("]")?) } catch { _ => .None }
+        let .Some(at) = rb else { return .None }
+        host = auth[0..at + 1].clone()
+        if !is_valid_ipv6_host(host.clone()) { return .None }
+        let rest: str = auth[at + 1..auth.len].clone()
+        if !rest.is_empty() {
+            if !rest.starts_with(":") { return .None }
+            if parse_port(rest[1..rest.len].clone()) is .None { return .None }
+        }
+    } else {
+        let colon: Option<u64> = try { .Some(auth.find(":")?) } catch { _ => .None }
+        if colon is .Some(at) {
+            host = auth[0..at].clone()
+            let port_str: str = auth[at + 1..auth.len].clone()
+            if port_str.contains(":") { return .None }
+            if parse_port(port_str) is .None { return .None }
+        } else {
+            host = auth.clone()
+        }
+        if !is_valid_domain_host(host.clone()) { return .None }
+    }
+    .Some((scheme, host, auth))
+}
+
+pub fn public_endpoint_scheme(public_endpoint: str) -> str {
+    if parse_public_endpoint(public_endpoint) is .Some(p) { return p.0 }
+    "http".clone()
+}
+
+pub fn public_endpoint_host(public_endpoint: str) -> str {
+    if parse_public_endpoint(public_endpoint) is .Some(p) { return p.1 }
+    "".clone()
+}
+
+pub fn public_endpoint_authority(public_endpoint: str) -> str {
+    if parse_public_endpoint(public_endpoint) is .Some(p) { return p.2 }
+    "".clone()
+}
+
+fn split_buckets(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts: Vec<str> = raw.split(",")
+    for p in parts {
+        let b: str = p.trim().clone()
+        if !b.is_empty() { out.push(b) }
+    }
+    out
+}
+
+fn default_data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) {
+        return "${home.clone()}/.local/share/bloodfs"
+    }
+    "./bloodfs-data".clone()
+}
+
+fn set_first_error(mut cfg: Config, msg: str) {
+    if cfg.error.is_empty() {
+        cfg.error = msg.clone()
+    }
+}
+
+pub fn default_config() -> Config needs { std.sys.Env } {
+    let data_dir: str = env_str("BLOODFS_DATA_DIR", default_data_dir())
+    let cfg: Config = Config {
+        command: "serve",
+        profile: core.Profile.S3,
+        access_key: env_str("BLOODFS_ACCESS_KEY", DEFAULT_ACCESS_KEY),
+        secret_key: env_str("BLOODFS_SECRET_KEY", DEFAULT_SECRET_KEY),
+        signing_region: env_str("BLOODFS_REGION", ""),
+        memory: data_dir == "memory",
+        data_dir,
+        host: DEFAULT_HOST.clone(),
+        port: DEFAULT_PORT,
+        buckets: split_buckets(env_str("BLOODFS_BUCKETS", "")),
+        log_format: "text".clone(),
+        max_body: DEFAULT_MAX_BODY,
+        max_head: DEFAULT_MAX_HEAD,
+        max_headers: DEFAULT_MAX_HEADERS,
+        skew_seconds: DEFAULT_SKEW_SECONDS,
+        json: false,
+        auto_migrate: env_str("BLOODFS_AUTO_MIGRATE", "1") != "0",
+        ui: true,
+        ui_port: 9001,
+        error: "",
+        public_endpoint: "",
+        durability: .Ordered,
+        profile_ops: false,
+    }
+    let prof_raw: str = env_str("BLOODFS_PROFILE", "")
+    if !prof_raw.trim().is_empty() {
+        if core.parse_profile(prof_raw.clone()) is .Some(p) {
+            cfg.profile = p
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_PROFILE: $prof_raw (expected s3 or r2)")
+        }
+    }
+    let host_raw: str = env_str("BLOODFS_HOST", DEFAULT_HOST)
+    if is_valid_host(host_raw.clone()) {
+        cfg.host = normalize_host(host_raw)
+    } else {
+        set_first_error(mut cfg, "invalid BLOODFS_HOST: $host_raw (use 127.0.0.1, localhost, or 0.0.0.0)")
+    }
+    let port_raw: str = env_str("BLOODFS_PORT", "")
+    if !port_raw.trim().is_empty() {
+        if parse_port(port_raw.clone()) is .Some(p) {
+            cfg.port = p
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_PORT: $port_raw (must be 1..=65535)")
+        }
+    }
+    let log_raw: str = env_str("BLOODFS_LOG_FORMAT", "")
+    if !log_raw.trim().is_empty() {
+        let lf: str = log_raw.trim().clone()
+        if lf == "text" || lf == "json" {
+            cfg.log_format = lf
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_LOG_FORMAT: $log_raw (expected text or json)")
+        }
+    }
+    let mb_raw: str = env_str("BLOODFS_MAX_BODY_BYTES", "")
+    if !mb_raw.trim().is_empty() {
+        if parse_strict_u64(mb_raw.trim()) is .Some(v) && v > 0 {
+            cfg.max_body = v
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_MAX_BODY_BYTES: $mb_raw (must be > 0)")
+        }
+    }
+    let mh_raw: str = env_str("BLOODFS_MAX_HEAD_BYTES", "")
+    if !mh_raw.trim().is_empty() {
+        if parse_strict_u64(mh_raw.trim()) is .Some(v) && v > 0 {
+            cfg.max_head = v
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_MAX_HEAD_BYTES: $mh_raw (must be > 0)")
+        }
+    }
+    let mhd_raw: str = env_str("BLOODFS_MAX_HEADERS", "")
+    if !mhd_raw.trim().is_empty() {
+        if parse_strict_u64(mhd_raw.trim()) is .Some(v) && v > 0 {
+            cfg.max_headers = v
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_MAX_HEADERS: $mhd_raw (must be > 0)")
+        }
+    }
+    let skew_raw: str = env_str("BLOODFS_CLOCK_SKEW_SECONDS", "")
+    if !skew_raw.trim().is_empty() {
+        if parse_strict_u64(skew_raw.trim()) is .Some(v) && v <= 9223372036854775807u64 {
+            cfg.skew_seconds = v.to_i64()
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_CLOCK_SKEW_SECONDS: $skew_raw")
+        }
+    }
+    let ui_raw: str = env_str("BLOODFS_UI", "")
+    if !ui_raw.trim().is_empty() {
+        if parse_ui_flag(ui_raw.clone()) is .Some(on) {
+            cfg.ui = on
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_UI: $ui_raw (expected on/off/true/false/1/0/yes/no)")
+        }
+    }
+    let ui_port_raw: str = env_str("BLOODFS_UI_PORT", "")
+    if !ui_port_raw.trim().is_empty() {
+        if parse_port(ui_port_raw.clone()) is .Some(p) {
+            cfg.ui_port = p
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_UI_PORT: $ui_port_raw (must be 1..=65535)")
+        }
+    }
+    let pub_raw: str = env_str("BLOODFS_PUBLIC_ENDPOINT", "")
+    if !pub_raw.trim().is_empty() {
+        if parse_public_endpoint(pub_raw.clone()) is .Some(_) {
+            cfg.public_endpoint = pub_raw.trim().clone()
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_PUBLIC_ENDPOINT: $pub_raw (expected http(s)://host[:port] with no path or query)")
+        }
+    }
+    let dur_raw: str = env_str("BLOODFS_DURABILITY", "")
+    if !dur_raw.trim().is_empty() {
+        if parse_durability(dur_raw.clone()) is .Some(d) {
+            cfg.durability = d
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_DURABILITY: $dur_raw (expected strict, ordered, or relaxed)")
+        }
+    }
+    let prof_raw: str = env_str("BLOODFS_PROFILE_OPS", "")
+    if !prof_raw.trim().is_empty() {
+        if parse_ui_flag(prof_raw.clone()) is .Some(on) {
+            cfg.profile_ops = on
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_PROFILE_OPS: $prof_raw (expected on/off/true/false/1/0/yes/no)")
+        }
+    }
+    cfg
+}
+
+fn flag_value(arg: str) -> Option<(str, str)> {
+    // Supports --name=value; returns None for a bare flag.
+    let eq: Option<u64> = try { .Some(arg.find("=")?) } catch { _ => .None }
+    if eq is .Some(at) {
+        let name: str = arg[0..at].clone()
+        let value: str = arg[at + 1..arg.len].clone()
+        return .Some((name, value))
+    }
+    .None
+}
+
+pub fn resolve_config(args: Vec<str>) -> Config needs { std.sys.Env } {
+    let cfg: Config = default_config()
+    let mut_i: u64 = 0
+    let n: u64 = args.len()
+    let command_set: bool = false
+    let saw_check: bool = false
+    loop {
+        if mut_i >= n { break }
+        if !cfg.error.is_empty() { break }
+        let arg: str = args[mut_i].clone()
+        // --name=value form.
+        if flag_value(arg.clone()) is .Some(kv) {
+            let (name, value) = kv
+            apply_flag(mut cfg, name, value)
+            if !cfg.error.is_empty() { break }
+            mut_i += 1
+            continue
+        }
+        if arg.starts_with("--") || arg == "-h" {
+            if arg == "--json" {
+                cfg.json = true
+            } else if arg == "--no-ui" {
+                cfg.ui = false
+            } else if arg == "--no-migrate" {
+                cfg.auto_migrate = false
+            } else if arg == "--check" {
+                saw_check = true
+            } else if arg == "--help" || arg == "-h" {
+                cfg.command = "help"
+                command_set = true
+            } else if arg == "--version" {
+                cfg.command = "version"
+                command_set = true
+            } else if arg == "--profile" || arg == "--port" || arg == "--ui-port" || arg == "--host" || arg == "--public-endpoint" || arg == "--data-dir" || arg == "--durability" || arg == "--access-key" || arg == "--secret-key" || arg == "--region" || arg == "--buckets" || arg == "--log-format" || arg == "--max-body-bytes" || arg == "--max-head-bytes" || arg == "--max-headers" || arg == "--clock-skew-seconds" {
+                if mut_i + 1 >= n {
+                    cfg.error = "missing value for $arg"
+                    break
+                }
+                mut_i += 1
+                let value: str = args[mut_i].clone()
+                apply_flag(mut cfg, arg, value)
+                if !cfg.error.is_empty() { break }
+            } else {
+                cfg.error = "unknown flag: $arg"
+                break
+            }
+            mut_i += 1
+            continue
+        }
+        if !command_set {
+            cfg.command = arg.clone()
+            command_set = true
+            mut_i += 1
+            continue
+        }
+        cfg.error = "unexpected argument: $arg"
+        break
+    }
+    if cfg.error.is_empty() {
+        if cfg.command != "serve" && cfg.command != "version" && cfg.command != "doctor" && cfg.command != "help" && cfg.command != "contract" && cfg.command != "migrate" {
+            cfg.error = "unknown command: ${cfg.command}"
+        } else if saw_check && cfg.command != "migrate" {
+            cfg.error = "--check is only valid with the migrate command"
+        } else if cfg.port == 0 {
+            cfg.error = "port must be between 1 and 65535"
+        } else if cfg.ui && cfg.ui_port == 0 {
+            cfg.error = "ui port must be between 1 and 65535"
+        } else if cfg.ui && cfg.ui_port == cfg.port {
+            cfg.error = "UI port (${cfg.ui_port}) must differ from API port (${cfg.port})"
+        } else if cfg.max_body == 0 {
+            cfg.error = "--max-body-bytes must be greater than 0"
+        } else if cfg.max_head == 0 {
+            cfg.error = "--max-head-bytes must be greater than 0"
+        } else if cfg.max_headers == 0 {
+            cfg.error = "--max-headers must be greater than 0"
+        }
+        if cfg.error.is_empty() && cfg.profile is core.Profile.S3 && (cfg.signing_region == "auto") {
+            // `auto` is the R2 region; on the s3 profile it is accepted as us-east-1 alias.
+            cfg.signing_region = "us-east-1".clone()
+        }
+    }
+    cfg
+}
+
+fn apply_flag(mut cfg: Config, name: str, value: str) {
+    if name == "--profile" {
+        if core.parse_profile(value) is .Some(p) {
+            cfg.profile = p
+        } else {
+            cfg.error = "invalid profile: $value (expected s3 or r2)"
+        }
+    } else if name == "--port" {
+        if parse_port(value.clone()) is .Some(p) {
+            cfg.port = p
+        } else {
+            cfg.error = "invalid port: $value (must be 1..=65535)"
+        }
+    } else if name == "--ui-port" {
+        if parse_port(value.clone()) is .Some(p) {
+            cfg.ui_port = p
+        } else {
+            cfg.error = "invalid --ui-port: $value (must be 1..=65535)"
+        }
+    } else if name == "--host" {
+        if is_valid_host(value.clone()) {
+            cfg.host = normalize_host(value)
+        } else {
+            cfg.error = "invalid host: $value (use 127.0.0.1, localhost, or 0.0.0.0)"
+        }
+    } else if name == "--public-endpoint" {
+        let t: str = value.trim().clone()
+        if t.is_empty() {
+            cfg.public_endpoint = "".clone()
+        } else if parse_public_endpoint(t.clone()) is .Some(_) {
+            cfg.public_endpoint = t
+        } else {
+            cfg.error = "invalid --public-endpoint: $value (expected http(s)://host[:port] with no path or query)"
+        }
+    } else if name == "--data-dir" {
+        cfg.data_dir = value.clone()
+        cfg.memory = value == "memory"
+    } else if name == "--durability" {
+        if parse_durability(value.clone()) is .Some(d) {
+            cfg.durability = d
+        } else {
+            cfg.error = "invalid durability: $value (expected strict, ordered, or relaxed)"
+        }
+    } else if name == "--access-key" {
+        cfg.access_key = value.clone()
+    } else if name == "--secret-key" {
+        cfg.secret_key = value.clone()
+    } else if name == "--region" {
+        cfg.signing_region = value.clone()
+    } else if name == "--buckets" {
+        cfg.buckets = split_buckets(value)
+    } else if name == "--log-format" {
+        if value == "text" || value == "json" {
+            cfg.log_format = value.clone()
+        } else {
+            cfg.error = "invalid log format: $value (expected text or json)"
+        }
+    } else if name == "--max-body-bytes" {
+        if parse_strict_u64(value.trim()) is .Some(v) && v > 0 {
+            cfg.max_body = v
+        } else {
+            cfg.error = "invalid --max-body-bytes: $value (must be > 0)"
+        }
+    } else if name == "--max-head-bytes" {
+        if parse_strict_u64(value.trim()) is .Some(v) && v > 0 {
+            cfg.max_head = v
+        } else {
+            cfg.error = "invalid --max-head-bytes: $value (must be > 0)"
+        }
+    } else if name == "--max-headers" {
+        if parse_strict_u64(value.trim()) is .Some(v) && v > 0 {
+            cfg.max_headers = v
+        } else {
+            cfg.error = "invalid --max-headers: $value (must be > 0)"
+        }
+    } else if name == "--clock-skew-seconds" {
+        if parse_strict_u64(value.trim()) is .Some(v) && v <= 9223372036854775807u64 {
+            cfg.skew_seconds = v.to_i64()
+        } else {
+            cfg.error = "invalid --clock-skew-seconds: $value"
+        }
+    } else {
+        cfg.error = "unknown flag: $name"
+    }
+}
+
+pub const HELP_TEXT: str = "BloodFS — an S3/R2-compatible object-storage emulator for the Blood language\n\nUsage:\n  bloodfs [serve] [flags]     start the S3/R2 API server (default command)\n  bloodfs version [--json]    print version, Blood toolchain and data-format info\n  bloodfs doctor [--json]     run local diagnostics\n  bloodfs contract [--json]   print the machine-readable capability contract\n  bloodfs migrate [--check]   check (or refuse) data-directory migrations\n  bloodfs help                show this help\n\nFlags:\n  --profile s3|r2             compatibility profile (default: s3; env BLOODFS_PROFILE)\n  --host ADDR                 bind address: 127.0.0.1 (default), localhost, or 0.0.0.0\n  --port N                    API port 1..=65535 (default: 9000; env BLOODFS_PORT)\n  --ui-port N                 Web UI port 1..=65535 (default: 9001; env BLOODFS_UI_PORT)\n  --public-endpoint URL       public http(s)://host[:port] for virtual-host/Location (env BLOODFS_PUBLIC_ENDPOINT)\n  --data-dir DIR|memory       data directory or ephemeral memory mode (env BLOODFS_DATA_DIR)\n  --durability MODE           strict | ordered (default) | relaxed (env BLOODFS_DURABILITY)\n  --access-key KEY            access key (default: bloodfs; env BLOODFS_ACCESS_KEY)\n  --secret-key SECRET         secret key (default: bloodfs-dev-secret; env BLOODFS_SECRET_KEY)\n  --region REGION             signing region (default: us-east-1 for s3, auto for r2)\n  --buckets a,b,c             create buckets at startup (env BLOODFS_BUCKETS)\n  --log-format text|json      request log format (default: text; env BLOODFS_LOG_FORMAT)\n  --max-body-bytes N          largest accepted request body, > 0 (default: 67108864)\n  --max-head-bytes N          largest accepted request head, > 0 (default: 16384)\n  --max-headers N             maximum request headers, > 0 (default: 64)\n  --clock-skew-seconds N      allowed SigV4 clock skew in seconds (default: 900)\n  --no-migrate                disable automatic migration checks at startup\n  --no-ui                     disable the optional web UI on --ui-port (env BLOODFS_UI=off)\n  --json                      machine-readable output for version/doctor/contract/migrate\n  -h, --help                  show this help\n  --version                   print the version\n\nBloodFS is for local development and CI only. Not for production data, not for\nuntrusted networks. Docs: README.md, SECURITY.md.\n"

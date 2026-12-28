@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Bucket-level S3 operations: ListBuckets, CreateBucket, HeadBucket, DeleteBucket,
+/// GetBucketLocation and ListObjects v1/v2.
+namespace bloodfs
+
+pub fn op_list_buckets(st: ServerState) -> Resp {
+    let buckets: Vec<core.BucketMeta> = store.list_buckets(st.store)
+    let xml: str = ""
+    xml.push("<ListAllMyBucketsResult xmlns=\"$S3_XMLNS\">")
+    xml.push(owner_xml())
+    xml.push("<Buckets>")
+    for b in buckets {
+        xml.push("<Bucket><Name>${core.xml_escape(b.name.clone())}</Name><CreationDate>${core.iso8601(b.created_at)}</CreationDate></Bucket>")
+    }
+    xml.push("</Buckets></ListAllMyBucketsResult>")
+    resp_xml(200, xml_doc(xml))
+}
+
+pub fn op_create_bucket(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Resp needs { std.sys.Fs } {
+    let name: str = req.bucket.clone()
+    if !core.valid_bucket_name(name.clone()) {
+        return resp_error(core.err_invalid_bucket_name(), req.raw_path, "")
+    }
+    if store.bucket_exists(st.store, name.clone()) {
+        return resp_error(core.err_bucket_already_owned(), req.raw_path, "")
+    }
+    // Optional CreateBucketConfiguration body.
+    if body_view(req).len() > 0 {
+        if parse_location_constraint(body_view(req)) is .Some(lc) {
+            if !lc.is_empty() {
+                let ok: bool = if cfg.profile is core.Profile.R2 {
+                    lc == "auto" || lc == "us-east-1"
+                } else {
+                    let want: str = core.effective_region(cfg.profile, cfg.signing_region)
+                    lc == want
+                }
+                if !ok {
+                    return resp_error(core.err_invalid_location(), req.raw_path, "")
+                }
+            }
+        } else {
+            return resp_error(core.err_malformed_xml(), req.raw_path, "")
+        }
+    }
+    if !store.create_bucket(mut st.store, name.clone(), now) {
+        return resp_error(core.err_internal(), req.raw_path, "")
+    }
+    resp_with_header(resp_empty(200), "Location", "/$name")
+}
+
+pub fn op_head_bucket(st: ServerState, cfg: Config, req: Req) -> Resp {
+    let region_name: str = core.effective_region(cfg.profile, cfg.signing_region)
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        let r: Resp = resp_error(core.err_no_such_bucket(), req.raw_path, "")
+        return resp_with_header(r, "x-amz-bucket-region", region_name)
+    }
+    resp_with_header(resp_empty(200), "x-amz-bucket-region", region_name)
+}
+
+pub fn op_delete_bucket(mut st: ServerState, req: Req) -> Resp needs { std.sys.Fs } {
+    let code: u8 = store.delete_bucket(mut st.store, req.bucket.clone())
+    if code == 0 { return resp_empty(204) }
+    if code == 2 { return resp_error(core.err_bucket_not_empty(), req.raw_path, "") }
+    if code == 3 { return resp_error(core.err_internal(), req.raw_path, "") }
+    resp_error(core.err_no_such_bucket(), req.raw_path, "")
+}
+
+pub fn op_get_bucket_location(st: ServerState, cfg: Config, req: Req) -> Resp {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return resp_error(core.err_no_such_bucket(), req.raw_path, "")
+    }
+    let lc: str = core.location_constraint(cfg.profile, cfg.signing_region)
+    resp_xml(200, xml_doc("<LocationConstraint xmlns=\"$S3_XMLNS\">${core.xml_escape(lc)}</LocationConstraint>"))
+}
+
+// ---- ListObjects v1 / v2 ----------------------------------------------------
+
+fn encode_field(s: str, url_mode: bool) -> str {
+    if url_mode { core.percent_encode(s, false) } else { s.clone() }
+}
+
+fn iso_or_empty(v: i64) -> str {
+    core.iso8601(v)
+}
+
+/// Parses `max-keys` / `max-parts` / `max-uploads` (default 1000, valid 0..=1000; >1000 clamps).
+fn parse_page_size(query: str, name: str, default_value: u64) -> Option<u64> {
+    if core.query_get(query, name) is .Some(raw) {
+        let .Some(n) = try { .Some(std.num.parse_u64(raw.trim())?) } catch { _ => .None } else {
+            return .None
+        }
+        if n > 1000 { return .Some(1000) }
+        return .Some(n)
+    }
+    .Some(default_value)
+}
+
+pub fn op_list_objects(st: ServerState, req: Req, is_v2: bool) -> Resp {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return resp_error(core.err_no_such_bucket(), req.raw_path, "")
+    }
+    let prefix: str = core.query_get(req.raw_query, "prefix") ?? ""
+    let delimiter: str = core.query_get(req.raw_query, "delimiter") ?? ""
+    let encoding: str = core.query_get(req.raw_query, "encoding-type") ?? ""
+    let url_mode: bool = encoding == "url"
+    if !encoding.is_empty() && !url_mode {
+        return resp_error(core.err_invalid_argument("Invalid Encoding Method specified in Request"), req.raw_path, "")
+    }
+    let .Some(max_keys) = parse_page_size(req.raw_query, "max-keys", 1000) else {
+        return resp_error(core.err_invalid_argument("Argument maxKeys must be an integer between 0 and 2147483647"), req.raw_path, "")
+    }
+    let fetch_owner: bool = is_v2 && (core.query_get(req.raw_query, "fetch-owner") ?? "") == "true"
+    let cursor: str = if is_v2 {
+        core.query_get(req.raw_query, "continuation-token") ?? (core.query_get(req.raw_query, "start-after") ?? "")
+    } else {
+        core.query_get(req.raw_query, "marker") ?? ""
+    }
+    let entries: Vec<core.ListEntry> = store.list_entries(st.store, req.bucket.clone(), prefix.clone())
+    let result: core.ListResult = core.list_objects(entries, prefix.clone(), delimiter.clone(), cursor.clone(), max_keys)
+
+    let xml: str = ""
+    xml.push("<ListBucketResult xmlns=\"$S3_XMLNS\">")
+    xml.push("<Name>${core.xml_escape(req.bucket.clone())}</Name>")
+    xml.push("<Prefix>${core.xml_escape(encode_field(prefix.clone(), url_mode))}</Prefix>")
+    if is_v2 {
+        xml.push("<KeyCount>${result.key_count}</KeyCount>")
+        xml.push("<MaxKeys>$max_keys</MaxKeys>")
+    } else {
+        xml.push("<Marker>${core.xml_escape(encode_field(cursor.clone(), url_mode))}</Marker>")
+        xml.push("<MaxKeys>$max_keys</MaxKeys>")
+    }
+    if !delimiter.is_empty() {
+        xml.push("<Delimiter>${core.xml_escape(encode_field(delimiter.clone(), url_mode))}</Delimiter>")
+    }
+    if result.is_truncated {
+        xml.push("<IsTruncated>true</IsTruncated>")
+    } else {
+        xml.push("<IsTruncated>false</IsTruncated>")
+    }
+    if url_mode {
+        xml.push("<EncodingType>url</EncodingType>")
+    }
+    if is_v2 {
+        if core.query_get(req.raw_query, "continuation-token") is .Some(tok) {
+            xml.push("<ContinuationToken>${core.xml_escape(tok)}</ContinuationToken>")
+        }
+        if core.query_get(req.raw_query, "start-after") is .Some(sa) {
+            xml.push("<StartAfter>${core.xml_escape(encode_field(sa, url_mode))}</StartAfter>")
+        }
+        if result.is_truncated {
+            xml.push("<NextContinuationToken>${core.xml_escape(result.next_cursor.clone())}</NextContinuationToken>")
+        }
+    } else {
+        if result.is_truncated {
+            xml.push("<NextMarker>${core.xml_escape(encode_field(result.next_cursor.clone(), url_mode))}</NextMarker>")
+        }
+    }
+    for e in result.contents {
+        xml.push("<Contents>")
+        xml.push("<Key>${core.xml_escape(encode_field(e.key.clone(), url_mode))}</Key>")
+        xml.push("<LastModified>${iso_or_empty(e.last_modified)}</LastModified>")
+        xml.push(etag_xml(e.etag.clone()))
+        xml.push("<Size>${e.size}</Size>")
+        xml.push("<StorageClass>${core.xml_escape(e.storage_class.clone())}</StorageClass>")
+        if fetch_owner || !is_v2 {
+            xml.push(owner_xml())
+        }
+        xml.push("</Contents>")
+    }
+    for cp in result.common_prefixes {
+        xml.push("<CommonPrefixes><Prefix>${core.xml_escape(encode_field(cp.clone(), url_mode))}</Prefix></CommonPrefixes>")
+    }
+    xml.push("</ListBucketResult>")
+    resp_xml(200, xml_doc(xml))
+}

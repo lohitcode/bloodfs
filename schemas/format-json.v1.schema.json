@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lohitcode/bloodfs/schemas/format-json.v1.schema.json",
+  "title": "BloodFS data directory format.json (formatVersion 1)",
+  "description": "The stable commit point of a BloodFS data directory. Everything else in the directory is internal and sealed by formatVersion.",
+  "type": "object",
+  "required": ["format_version", "product", "created_with"],
+  "properties": {
+    "format_version": { "type": "integer", "minimum": 1 },
+    "product": { "const": "bloodfs" },
+    "created_with": { "type": "string" }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// S3 error model: HTTP status + S3 error code + message. Messages are informative only;
+/// codes and statuses are the contract (see PLAN.md / contract/CONTRACT.md).
+namespace core
+
+@derive(std.Eq, std.Show)
+pub struct S3Error {
+    pub status: u16
+    pub code: str
+    pub message: str
+}
+
+pub fn s3_err(status: u16, code: str, message: str) -> S3Error {
+    S3Error { status, code: code.clone(), message: message.clone() }
+}
+
+pub fn err_no_such_bucket() -> S3Error { S3Error { status: 404, code: "NoSuchBucket", message: "The specified bucket does not exist." } }
+pub fn err_no_such_key() -> S3Error { S3Error { status: 404, code: "NoSuchKey", message: "The specified key does not exist." } }
+pub fn err_no_such_upload() -> S3Error { S3Error { status: 404, code: "NoSuchUpload", message: "The specified upload does not exist. The upload ID may be invalid, or the upload may have been aborted or completed." } }
+pub fn err_no_such_cors() -> S3Error { S3Error { status: 404, code: "NoSuchCORSConfiguration", message: "The CORS configuration does not exist." } }
+pub fn err_bucket_already_owned() -> S3Error { S3Error { status: 409, code: "BucketAlreadyOwnedByYou", message: "Your previous request to create the named bucket succeeded and you already own it." } }
+pub fn err_bucket_not_empty() -> S3Error { S3Error { status: 409, code: "BucketNotEmpty", message: "The bucket you tried to delete is not empty." } }
+pub fn err_invalid_bucket_name() -> S3Error { S3Error { status: 400, code: "InvalidBucketName", message: "The specified bucket is not valid." } }
+pub fn err_invalid_argument(msg: str) -> S3Error { S3Error { status: 400, code: "InvalidArgument", message: msg.clone() } }
+pub fn err_invalid_request(msg: str) -> S3Error { S3Error { status: 400, code: "InvalidRequest", message: msg.clone() } }
+pub fn err_malformed_xml() -> S3Error { S3Error { status: 400, code: "MalformedXML", message: "The XML you provided was not well-formed or did not validate against our published schema." } }
+pub fn err_invalid_digest() -> S3Error { S3Error { status: 400, code: "InvalidDigest", message: "The Content-MD5 you specified is not valid." } }
+pub fn err_bad_digest() -> S3Error { S3Error { status: 400, code: "BadDigest", message: "The Content-MD5 you specified did not match what we received." } }
+pub fn err_metadata_too_large() -> S3Error { S3Error { status: 400, code: "MetadataTooLarge", message: "Your metadata headers exceed the maximum allowed metadata size." } }
+pub fn err_key_too_long() -> S3Error { S3Error { status: 400, code: "KeyTooLongError", message: "Your key is too long." } }
+pub fn err_entity_too_large() -> S3Error { S3Error { status: 400, code: "EntityTooLarge", message: "Your proposed upload exceeds the maximum allowed object size." } }
+pub fn err_entity_too_small() -> S3Error { S3Error { status: 400, code: "EntityTooSmall", message: "Your proposed upload is smaller than the minimum allowed object size." } }
+pub fn err_invalid_part() -> S3Error { S3Error { status: 400, code: "InvalidPart", message: "One or more of the specified parts could not be found. The part may not have been uploaded, or the specified entity tag may not match the part's entity tag." } }
+pub fn err_invalid_part_order() -> S3Error { S3Error { status: 400, code: "InvalidPartOrder", message: "The list of parts was not in ascending order. Parts must be ordered by part number." } }
+pub fn err_precondition_failed() -> S3Error { S3Error { status: 412, code: "PreconditionFailed", message: "At least one of the pre-conditions you specified did not hold." } }
+pub fn err_invalid_range() -> S3Error { S3Error { status: 416, code: "InvalidRange", message: "The requested range is not satisfiable." } }
+pub fn err_access_denied(msg: str) -> S3Error { S3Error { status: 403, code: "AccessDenied", message: msg.clone() } }
+pub fn err_invalid_access_key() -> S3Error { S3Error { status: 403, code: "InvalidAccessKeyId", message: "The AWS Access Key Id you provided does not exist in our records." } }
+pub fn err_signature_mismatch() -> S3Error { S3Error { status: 403, code: "SignatureDoesNotMatch", message: "The request signature we calculated does not match the signature you provided. Check your key and signing method." } }
+pub fn err_request_time_skewed() -> S3Error { S3Error { status: 403, code: "RequestTimeTooSkewed", message: "The difference between the request time and the current time is too large." } }
+pub fn err_auth_header_malformed(msg: str) -> S3Error { S3Error { status: 400, code: "AuthorizationHeaderMalformed", message: msg.clone() } }
+pub fn err_auth_query_malformed(msg: str) -> S3Error { S3Error { status: 400, code: "AuthorizationQueryParametersError", message: msg.clone() } }
+pub fn err_not_implemented(msg: str) -> S3Error { S3Error { status: 501, code: "NotImplemented", message: msg.clone() } }
+pub fn err_method_not_allowed() -> S3Error { S3Error { status: 405, code: "MethodNotAllowed", message: "The specified method is not allowed against this resource." } }
+pub fn err_internal() -> S3Error { S3Error { status: 500, code: "InternalError", message: "We encountered an internal error. Please try again." } }
+pub fn err_incomplete_body() -> S3Error { S3Error { status: 400, code: "IncompleteBody", message: "You did not provide the number of bytes specified by the Content-Length HTTP header." } }
+pub fn err_sha256_mismatch() -> S3Error { S3Error { status: 400, code: "XAmzContentSHA256Mismatch", message: "The provided 'x-amz-content-sha256' header does not match what was computed." } }
+pub fn err_invalid_location() -> S3Error { S3Error { status: 400, code: "InvalidLocationConstraint", message: "The specified location-constraint is not valid." } }
+pub fn err_not_modified() -> S3Error { S3Error { status: 304, code: "NotModified", message: "Not Modified" } }
+pub fn err_cors_forbidden() -> S3Error { S3Error { status: 403, code: "AccessForbidden", message: "CORSResponse: This CORS request is not allowed. This is usually because the evalution of Origin, request method / Access-Control-Request-Method or Access-Control-Request-Headers are not whitelisted by the resource's CORS spec." } }
+
+/// S3 `<Error>` XML envelope. The root element is bare `<Error>` with no namespace on purpose:
+/// AWS SDKs only recognize the error body when the parsed root tag is exactly `Error`.
+pub fn error_xml(err: S3Error, resource: str, request_id: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>${xml_escape(err.code)}</Code><Message>${xml_escape(err.message)}</Message><Resource>${xml_escape(resource)}</Resource><RequestId>${xml_escape(request_id)}</RequestId></Error>"
+}

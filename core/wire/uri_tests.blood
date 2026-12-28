@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace core
+
+test "percent encoding with and without slash" {
+    assert percent_encode("a b/c+d~", false) == "a%20b/c%2Bd~"
+    assert percent_encode("a b/c", true) == "a%20b%2Fc"
+    assert percent_decode("a%20b%2Fc%2Bd") == "a b/c+d"
+    assert percent_decode("a+b") == "a+b"
+    assert percent_decode("bad%ZZescape%2") == "bad%ZZescape%2"
+    assert percent_decode_checked("a%20b%2Fc") == .Some("a b/c")
+    assert percent_decode_checked("%FF") == .None
+    assert percent_decode_checked("/bucket/%C0%AF") == .None
+    assert percent_decode_checked("bad%ZZescape%2") == .Some("bad%ZZescape%2")
+    assert ascii_lower("AbC-1") == "abc-1"
+}
+
+test "query get and split target" {
+    let (q_path, q_query) = split_target("/bucket/a%2Fb/key?list-type=2&prefix=dir%2F&delimiter=%2F")
+    assert q_path == "/bucket/a%2Fb/key"
+    assert query_get(q_query, "list-type") == .Some("2")
+    assert query_get(q_query, "prefix") == .Some("dir/")
+    assert query_get(q_query, "delimiter") == .Some("/")
+    assert query_get(q_query, "missing") == .None
+    assert query_has(q_query, "prefix")
+    assert query_get("uploads", "uploads") == .Some("")
+    let (p2, q2) = split_target("/bucket")
+    assert p2 == "/bucket" && q2 == ""
+}
+
+test "path segments preserve empties" {
+    let segs: Vec<str> = path_segments("/bucket/dir//file/")
+    assert segs.len() == 5
+    assert segs[0] == "bucket" && segs[1] == "dir" && segs[2] == "" && segs[3] == "file" && segs[4] == ""
+    let root: Vec<str> = path_segments("/")
+    assert root.len() == 1 && root[0] == ""
+}

@@ -1,0 +1,937 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// BloodFS storage engine (formatVersion 1).
+///
+/// Metadata lives in in-memory maps mirrored to `<root>/index.json` (periodic snapshot) plus an
+/// append-only `<root>/index.wal` of framed metadata mutations (length + CRC32C + JSON) appended
+/// on every change and replayed on startup. Compaction rewrites `index.json` and clears the WAL
+/// when it reaches `WAL_COMPACT_ENTRIES`/`WAL_COMPACT_BYTES`, and cleanly on shutdown so other
+/// tools/older binaries still see a complete `index.json`. Payload bytes are plain files under
+/// `<root>/objects/...` and `<root>/uploads/...`. With `root == ""` (BLOODFS_DATA_DIR=memory)
+/// payloads live in `mem_blobs` and nothing touches the filesystem. The on-disk layout is
+/// internal; `<root>/format.json` is the stable commit point.
+namespace store
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Durability {
+    /// Strongest flush: `write_durable(..., .Stable)` (macOS `F_FULLFSYNC`, Linux `fsync`).
+    Strict
+    /// Ordered flush: `write_durable(..., .Ordered)` / `sync(..., .Ordered)` (macOS
+    /// `F_BARRIERFSYNC`, Linux `fdatasync`). Crash-consistent against app crashes, much cheaper.
+    Ordered
+    /// Atomic rename only (no fsync) for throwaway CI/test runs.
+    Relaxed
+}
+
+pub const WAL_COMPACT_ENTRIES: u64 = 500
+pub const WAL_COMPACT_BYTES: u64 = 2 * 1024 * 1024
+
+pub struct Store {
+    pub root: str
+    pub buckets: Map<str, core.BucketMeta>
+    pub objects: Map<str, core.ObjectMeta>
+    pub uploads: Map<str, core.UploadMeta>
+    pub mem_blobs: Map<str, Vec<u8>>
+    pub durability: Durability
+    pub wal_entries: u64
+    pub wal_bytes: u64
+    /// Stage timings for `BLOODFS_PROFILE_OPS=1` (nanoseconds, per request reset by the server).
+    pub prof_blob_ns: u64
+    pub prof_meta_ns: u64
+}
+
+pub fn memory() -> Store {
+    Store {
+        root: "",
+        buckets: Map.new<str, core.BucketMeta>(),
+        objects: Map.new<str, core.ObjectMeta>(),
+        uploads: Map.new<str, core.UploadMeta>(),
+        mem_blobs: Map.new<str, Vec<u8>>(),
+        durability: .Ordered,
+        wal_entries: 0,
+        wal_bytes: 0,
+        prof_blob_ns: 0,
+        prof_meta_ns: 0,
+    }
+}
+
+priv fn new_empty(root: str, durability: Durability) -> Store {
+    Store {
+        root: root.clone(),
+        buckets: Map.new<str, core.BucketMeta>(),
+        objects: Map.new<str, core.ObjectMeta>(),
+        uploads: Map.new<str, core.UploadMeta>(),
+        mem_blobs: Map.new<str, Vec<u8>>(),
+        durability,
+        wal_entries: 0,
+        wal_bytes: 0,
+        prof_blob_ns: 0,
+        prof_meta_ns: 0,
+    }
+}
+
+/// Validates a single filesystem path segment used for bucket names and upload IDs.
+/// Rejects empty strings, `.`, `..`, `/`, `\`, and NUL bytes.
+pub fn valid_segment(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." { return false }
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b == '/' || b == '\\' || b == 0u8 { return false }
+    }
+    true
+}
+
+/// Atomically writes `bytes` to `path` with the requested durability mode. `Strict`/`Ordered`
+/// use Blood's `std.sys.Fs.write_durable` (sibling temp file, write, fsync/fdatasync, atomic
+/// rename, parent directory sync, best-effort temp cleanup on failure); `Relaxed` uses
+/// `write_atomic` (temp + rename, no fsync).
+pub fn write_file_atomic_mode(path: str, bytes: [u8], mode: Durability) -> bool needs { std.sys.Fs } {
+    try {
+        match mode {
+            .Strict => std.sys.Fs.write_durable(path, bytes, .Stable)?
+            .Ordered => std.sys.Fs.write_durable(path, bytes, .Ordered)?
+            .Relaxed => std.sys.Fs.write_atomic(path, bytes)?
+        }
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Ordered-durability compatibility wrapper around `write_file_atomic_mode`.
+pub fn write_file_atomic(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    write_file_atomic_mode(path, bytes, .Ordered)
+}
+
+priv fn sweep_root_temps(root: str) needs { std.sys.Fs } {
+    try {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(root)?
+        for e in entries {
+            if e.kind == .File && (e.name.starts_with("index.json.tmp") || e.name.starts_with("format.json.tmp") || e.name.starts_with("stream.tmp") || e.name.contains(".tmp.")) {
+                let _ = try { std.sys.Fs.remove("$root/${e.name}")?; true } catch { _ => false }
+            }
+        }
+    } catch {
+        _ => ()
+    }
+}
+
+priv fn try_remove_empty_dir(dir: str) needs { std.sys.Fs } {
+    try {
+        let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+        if entries.is_empty() {
+            let _ = try { std.sys.Fs.remove(dir)?; true } catch { _ => false }
+        }
+    } catch {
+        _ => ()
+    }
+}
+
+priv fn read_text_or_missing(path: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    try {
+        .Ok(.Some(std.sys.Fs.read_text(path)?))
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound {
+                .Ok(.None)
+            } else {
+                .Err("cannot read $path: ${kind.message()}")
+            }
+        }
+        std.Malformed { .. } => .Err("invalid UTF-8 in $path")
+    }
+}
+
+priv fn read_bytes_or_missing(path: str) -> Result<Option<Vec<u8>>, str> needs { std.sys.Fs } {
+    try {
+        .Ok(.Some(std.sys.Fs.read(path)?))
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound {
+                .Ok(.None)
+            } else {
+                .Err("cannot read $path: ${kind.message()}")
+            }
+        }
+    }
+}
+
+// ---- WAL --------------------------------------------------------------------
+
+priv fn wal_path(root: str) -> str { "$root/index.wal" }
+
+priv fn encode_wal_frame(entry: core.WalEntry) -> Vec<u8> {
+    let json: str = std.json.encode(entry)
+    let payload: Vec<u8> = std.bytes.of_str(json)
+    let frame: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload.len() + 8)
+    frame.push_u32_be(payload.len().to_u32())
+    frame.push_u32_be(std.hash.crc32c(payload.view_of()))
+    frame.push_bytes(payload.view_of())
+    std.bytes.Bytes.into_vec(move frame)
+}
+
+priv fn apply_wal_entry(mut s: Store, move entry: core.WalEntry) {
+    match entry {
+        core.WalEntry.PutBucket { meta } => {
+            if valid_segment(meta.name.clone()) {
+                s.buckets.insert(meta.name.clone(), meta)
+            }
+        }
+        core.WalEntry.DeleteBucket { name } => {
+            let _ = s.buckets.remove(name)
+            ()
+        }
+        core.WalEntry.PutObject { meta } => {
+            if valid_segment(meta.bucket.clone()) {
+                let id: str = object_id(meta.bucket.clone(), meta.key.clone())
+                s.objects.insert(id, meta)
+            }
+        }
+        core.WalEntry.DeleteObject { bucket, key } => {
+            let _ = s.objects.remove(object_id(bucket, key))
+            ()
+        }
+        core.WalEntry.PutUpload { meta } => {
+            if valid_segment(meta.bucket.clone()) && valid_segment(meta.upload_id.clone()) {
+                let id: str = upload_id(meta.bucket.clone(), meta.upload_id.clone())
+                s.uploads.insert(id, meta)
+            }
+        }
+        core.WalEntry.DropUpload { bucket, uid } => {
+            let _ = s.uploads.remove(upload_id(bucket, uid))
+            ()
+        }
+    }
+}
+
+priv fn append_wal_frame(path: str, frame: [u8], root: str, mode: Durability) -> bool needs { std.sys.Fs } {
+    let existed: bool = try { std.sys.Fs.exists(path.clone())? } catch { _ => true }
+    let fd: std.os.Fd = try { std.sys.Fs.open(path.clone(), .Append)? } catch { _ => return false }
+    let orig: u64 = try { std.sys.Fs.size(fd)? } catch { _ => 0u64 }
+    let wrote: bool = try {
+        std.sys.Fs.write_all(fd, frame)?
+        match mode {
+            .Strict => std.sys.Fs.sync(fd, .Stable)?
+            .Ordered => std.sys.Fs.sync(fd, .Ordered)?
+            .Relaxed => ()
+        }
+        true
+    } catch {
+        _ => false
+    }
+    if !wrote {
+        let _ = try { std.sys.Fs.truncate(fd, orig)?; true } catch { _ => false }
+        std.sys.Fs.close_quiet(move fd)
+        return false
+    }
+    let closed: bool = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
+    if !closed { return false }
+    if !existed && (mode is .Strict || mode is .Ordered) {
+        // Persist the new directory entry once; later appends reuse the same file.
+        let _ = try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(root))?; true } catch { _ => false }
+    }
+    true
+}
+
+priv fn truncate_wal_file(path: str, len: u64, mode: Durability) -> bool needs { std.sys.Fs } {
+    let fd: std.os.Fd = try { std.sys.Fs.open(path.clone(), .ReadWrite)? } catch { _ => return false }
+    let ok: bool = try {
+        std.sys.Fs.truncate(fd, len)?
+        match mode {
+            .Strict => std.sys.Fs.sync(fd, .Stable)?
+            .Ordered => std.sys.Fs.sync(fd, .Ordered)?
+            .Relaxed => ()
+        }
+        true
+    } catch {
+        _ => false
+    }
+    let closed: bool = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
+    ok && closed
+}
+
+/// Replays `index.wal` on top of the in-memory snapshot. Stops at the first truncated or
+/// CRC-mismatched record (torn tail from a crash) and truncates the WAL back to the last valid
+/// frame so later appends remain readable. Returns an error only when the WAL cannot be read or
+/// repaired.
+priv fn replay_wal(mut s: Store) -> Result<(), str> needs { std.sys.Fs } {
+    let path: str = wal_path(s.root.clone())
+    let raw_opt: Option<Vec<u8>> = match read_bytes_or_missing(path.clone()) {
+        .Ok(opt) => opt,
+        .Err(msg) => return .Err(msg),
+    }
+    let .Some(raw) = raw_opt else { return .Ok(()) }
+    let n: u64 = raw.len()
+    let at: u64 = 0
+    let entries: u64 = 0
+    while at + 8 <= n {
+        let plen: u64 = std.bytes.load_u32_be(raw, at).to_u64()
+        let want_crc: u32 = std.bytes.load_u32_be(raw, at + 4)
+        if plen > n - at - 8 { break }
+        let payload: [u8] = raw[at + 8..at + 8 + plen]
+        if std.hash.crc32c(payload) != want_crc { break }
+        let text: str = try { std.bytes.to_str(payload)? } catch { _ => break }
+        let entry: core.WalEntry = try { std.json.decode<core.WalEntry>(text)? } catch { _ => break }
+        apply_wal_entry(mut s, move entry)
+        at = at + 8 + plen
+        entries += 1
+    }
+    if at < n {
+        if !truncate_wal_file(path.clone(), at, s.durability) {
+            return .Err("cannot repair torn index.wal in ${s.root}")
+        }
+    }
+    s.wal_entries = entries
+    s.wal_bytes = at
+    .Ok(())
+}
+
+/// Appends one metadata mutation to `index.wal` (O(1) in metadata size) and compacts when the
+/// WAL reaches its entry/byte threshold. In memory mode this is a no-op returning true.
+priv fn wal_append(mut s: Store, entry: core.WalEntry) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() { return true }
+    let frame: Vec<u8> = encode_wal_frame(entry)
+    let path: str = wal_path(s.root.clone())
+    if !append_wal_frame(path, frame.view_of(), s.root.clone(), s.durability) {
+        return false
+    }
+    s.wal_entries += 1
+    s.wal_bytes += frame.len()
+    if s.wal_entries >= WAL_COMPACT_ENTRIES || s.wal_bytes >= WAL_COMPACT_BYTES {
+        let _ = compact(mut s)
+    }
+    true
+}
+
+/// Writes a full `index.json` snapshot with the store's durability mode and clears the WAL.
+/// The snapshot is written first; a crash before the WAL is cleared simply replays the
+/// idempotent record sequence over the already-current snapshot.
+pub fn compact(mut s: Store) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() { return true }
+    if !persist(s) { return false }
+    let path: str = wal_path(s.root.clone())
+    let removed: bool = try { std.sys.Fs.remove(path.clone())?; true } catch { _ => false }
+    if !removed {
+        let still_there: bool = try { std.sys.Fs.exists(path.clone())? } catch { _ => true }
+        if still_there {
+            if !truncate_wal_file(path, 0, s.durability) {
+                return false
+            }
+        }
+    }
+    s.wal_entries = 0
+    s.wal_bytes = 0
+    true
+}
+
+/// Compacts on clean shutdown so a stopped server leaves only a complete `index.json` (readable
+/// by older binaries) and no pending WAL.
+pub fn close(mut s: Store) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() { return true }
+    let wal_exists: bool = try { std.sys.Fs.exists(wal_path(s.root.clone()))? } catch { _ => false }
+    if !wal_exists && s.wal_entries == 0 { return true }
+    compact(mut s)
+}
+
+/// Opens (or initializes) a data directory with the given durability mode, returning an explicit
+/// error when the directory cannot be prepared, `format.json` is invalid/incompatible, or
+/// `index.json`/`index.wal` is unreadable/corrupt. Missing `index.json` starts an empty store;
+/// a present `index.wal` is replayed on top with torn-tail recovery.
+pub fn try_open_with(root: str, durability: Durability) -> Result<Store, str> needs { std.sys.Fs } {
+    let s: Store = new_empty(root.clone(), durability)
+    if root.is_empty() { return .Ok(s) }
+    try {
+        std.sys.Fs.make_dir_all(root)?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err("cannot create data directory $root: ${kind.message()}")
+    }
+    sweep_root_temps(root.clone())
+
+    let format_path: str = "${root}/format.json"
+    let format_text: Option<str> = match read_text_or_missing(format_path.clone()) {
+        .Ok(opt) => opt,
+        .Err(msg) => return .Err(msg),
+    }
+    if format_text is .Some(ftext) {
+        let ff: core.FormatFile = try {
+            std.json.decode<core.FormatFile>(ftext)?
+        } catch {
+            _ => return .Err("corrupt format.json in $root")
+        }
+        if ff.product != "bloodfs" {
+            return .Err("invalid product in format.json: ${ff.product}")
+        }
+        if ff.format_version == 0 || ff.format_version > core.DATA_FORMAT_VERSION {
+            return .Err("unsupported format_version in format.json: ${ff.format_version}")
+        }
+    } else {
+        let ff: core.FormatFile = core.FormatFile {
+            format_version: core.DATA_FORMAT_VERSION,
+            product: "bloodfs",
+            created_with: core.BUILD_VERSION,
+        }
+        if !write_file_atomic_mode(format_path, std.bytes.of_str(std.json.encode(ff)), .Strict) {
+            return .Err("cannot write format.json in $root")
+        }
+    }
+
+    let index_path: str = "${root}/index.json"
+    let index_text: Option<str> = match read_text_or_missing(index_path) {
+        .Ok(opt) => opt,
+        .Err(msg) => return .Err(msg),
+    }
+    if index_text is .Some(text) {
+        let st: core.DataState = try {
+            std.json.decode<core.DataState>(text)?
+        } catch {
+            _ => return .Err("corrupt index.json in $root")
+        }
+        for b in st.buckets {
+            if !valid_segment(b.name.clone()) {
+                return .Err("invalid bucket segment in index.json: ${b.name}")
+            }
+            s.buckets.insert(b.name.clone(), b.clone())
+        }
+        for o in st.objects {
+            if !valid_segment(o.bucket.clone()) {
+                return .Err("invalid object bucket segment in index.json: ${o.bucket}")
+            }
+            let id: str = object_id(o.bucket.clone(), o.key.clone())
+            s.objects.insert(id, o.clone())
+        }
+        for u in st.uploads {
+            if !valid_segment(u.bucket.clone()) || !valid_segment(u.upload_id.clone()) {
+                return .Err("invalid upload segment in index.json: ${u.bucket}/${u.upload_id}")
+            }
+            let id: str = upload_id(u.bucket.clone(), u.upload_id.clone())
+            s.uploads.insert(id, u.clone())
+        }
+    }
+    match replay_wal(mut s) {
+        .Ok(_) => (),
+        .Err(msg) => return .Err(msg),
+    }
+    .Ok(s)
+}
+
+/// Opens (or initializes) a data directory with the default `Ordered` durability mode.
+pub fn try_open(root: str) -> Result<Store, str> needs { std.sys.Fs } {
+    try_open_with(root, .Ordered)
+}
+
+/// Opens (or initializes) a data directory. Refuses (traps) rather than starting empty over a
+/// corrupt/incompatible data directory. Prefer `try_open` when reporting errors cleanly to users.
+pub fn open(root: str) -> Store needs { std.sys.Fs } {
+    match try_open(root) {
+        .Ok(s) => s,
+        .Err(_) => {
+            assert false
+            memory()
+        }
+    }
+}
+
+/// Composite map ids. Bucket names never contain `/`, so `bucket + "/" + rest` is unambiguous.
+pub fn object_id(bucket: str, key: str) -> str { "$bucket/$key" }
+pub fn upload_id(bucket: str, upload_id: str) -> str { "$bucket/$upload_id" }
+
+pub fn persist(s: Store) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() { return true }
+    let st: core.DataState = core.DataState { buckets: s.buckets.values(), objects: s.objects.values(), uploads: s.uploads.values() }
+    let json: str = std.json.encode(st)
+    write_file_atomic_mode("${s.root}/index.json", std.bytes.of_str(json), s.durability)
+}
+
+// ---- payload blobs ---------------------------------------------------------
+
+pub fn try_blob_slot_object(bucket: str, key: str) -> Option<str> {
+    if !valid_segment(bucket) { return .None }
+    let h: str = core.sha256_hex(std.bytes.of_str(key))
+    let a: str = h[0..2].clone()
+    let b: str = h[2..4].clone()
+    .Some("objects/$bucket/$a/$b/$h")
+}
+
+pub fn blob_slot_object(bucket: str, key: str) -> str {
+    assert valid_segment(bucket)
+    let h: str = core.sha256_hex(std.bytes.of_str(key))
+    let a: str = h[0..2].clone()
+    let b: str = h[2..4].clone()
+    "objects/$bucket/$a/$b/$h"
+}
+
+pub fn try_blob_slot_part(bucket: str, upload_id: str, part_number: u64) -> Option<str> {
+    if !valid_segment(bucket) || !valid_segment(upload_id) { return .None }
+    .Some("uploads/$bucket/$upload_id/part-${part_number}.part")
+}
+
+pub fn blob_slot_part(bucket: str, upload_id: str, part_number: u64) -> str {
+    assert valid_segment(bucket) && valid_segment(upload_id)
+    "uploads/$bucket/$upload_id/part-${part_number}.part"
+}
+
+priv fn copy_bytes(src: [u8]) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len)
+    b.push_bytes(src)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn blob_write(mut s: Store, slot: str, bytes: [u8], mode: Durability) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() {
+        s.mem_blobs.insert(slot.clone(), copy_bytes(bytes))
+        return true
+    }
+    let path: str = "${s.root}/$slot"
+    let dir: str = std.path.parent(path) ?? s.root.clone()
+    let mk_ok: bool = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        _ => false
+    }
+    if !mk_ok { return false }
+    write_file_atomic_mode(path, bytes, mode)
+}
+
+fn blob_read(s: Store, slot: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if s.root.is_empty() {
+        if s.mem_blobs.lookup(slot) is .Some(b) { return .Some(b.clone()) }
+        return .None
+    }
+    try {
+        .Some(std.sys.Fs.read("${s.root}/$slot")?)
+    } catch {
+        _ => .None
+    }
+}
+
+fn blob_delete(mut s: Store, slot: str) -> bool needs { std.sys.Fs } {
+    if s.root.is_empty() {
+        if s.mem_blobs.remove(slot) is .Some(_) { return true }
+        return false
+    }
+    try {
+        std.sys.Fs.remove("${s.root}/$slot")?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// True when the store keeps payloads in RAM (`BLOODFS_DATA_DIR=memory`).
+pub fn is_memory(s: Store) -> bool { s.root.is_empty() }
+
+/// Returns the staging path used to stream a multipart object into a single blob file, or None
+/// in memory mode. Removes any stale staging file from a previous crash first.
+pub fn object_stream_temp(s: Store) -> Option<str> needs { std.sys.Fs } {
+    if s.root.is_empty() { return .None }
+    let path: str = "${s.root}/stream.tmp"
+    let _ = try { std.sys.Fs.remove(path.clone())?; true } catch { _ => false }
+    .Some(path)
+}
+
+/// Appends one part's bytes to the multipart staging file (opened, appended, closed).
+pub fn append_object_temp(s: Store, path: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let fd: std.os.Fd = try { std.sys.Fs.open(path.clone(), .Append)? } catch { _ => return false }
+    let ok: bool = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        true
+    } catch {
+        _ => false
+    }
+    let closed: bool = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
+    ok && closed
+}
+
+/// Best-effort removal of the multipart staging file after a failed completion.
+pub fn abort_object_temp(s: Store, path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path.clone())?; true } catch { _ => false }
+}
+
+/// Flushes the staged multipart bytes with the store's durability mode, atomically renames them
+/// over the destination object blob, and syncs the destination directory when durable.
+pub fn commit_object_temp(s: Store, temp_path: str, bucket: str, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, key) else {
+        abort_object_temp(s, temp_path)
+        return false
+    }
+    let final_path: str = "${s.root}/$slot"
+    let dir: str = std.path.parent(final_path.clone()) ?? s.root.clone()
+    let mk_ok: bool = try {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    if !mk_ok {
+        abort_object_temp(s, temp_path)
+        return false
+    }
+    let fd: std.os.Fd = try { std.sys.Fs.open(temp_path.clone(), .ReadWrite)? } catch {
+        _ => {
+            abort_object_temp(s, temp_path)
+            return false
+        }
+    }
+    let synced: bool = try {
+        match s.durability {
+            .Strict => std.sys.Fs.sync(fd, .Stable)?
+            .Ordered => std.sys.Fs.sync(fd, .Ordered)?
+            .Relaxed => ()
+        }
+        true
+    } catch {
+        _ => false
+    }
+    let closed: bool = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
+    if !synced || !closed {
+        abort_object_temp(s, temp_path)
+        return false
+    }
+    let renamed: bool = try {
+        std.sys.Fs.rename(temp_path.clone(), final_path)?
+        true
+    } catch {
+        _ => false
+    }
+    if !renamed {
+        abort_object_temp(s, temp_path)
+        return false
+    }
+    if s.durability is .Strict || s.durability is .Ordered {
+        let _ = try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?; true } catch { _ => false }
+    }
+    true
+}
+
+// ---- buckets ---------------------------------------------------------------
+
+pub fn create_bucket(mut s: Store, name: str, now: i64) -> bool needs { std.sys.Fs } {
+    if !valid_segment(name) { return false }
+    if s.buckets.contains(name) { return false }
+    let meta: core.BucketMeta = core.BucketMeta { name: name.clone(), created_at: now, cors: [] }
+    s.buckets.insert(name.clone(), meta.clone())
+    if !wal_append(mut s, core.WalEntry.PutBucket { meta: meta.clone() }) {
+        let _ = s.buckets.remove(name)
+        return false
+    }
+    true
+}
+
+pub fn bucket_exists(s: Store, name: str) -> bool {
+    s.buckets.contains(name)
+}
+
+pub fn get_bucket(s: Store, name: str) -> Option<core.BucketMeta> {
+    if s.buckets.lookup(name) is .Some(b) { return .Some(b.clone()) }
+    .None
+}
+
+pub fn list_buckets(s: Store) -> Vec<core.BucketMeta> {
+    let names: Vec<str> = s.buckets.keys()
+    names.sort()
+    let out: Vec<core.BucketMeta> = []
+    for n in names {
+        if s.buckets.lookup(n) is .Some(b) { out.push(b.clone()) }
+    }
+    out
+}
+
+/// 0 = deleted, 1 = no such bucket, 2 = not empty, 3 = WAL append failed.
+pub fn delete_bucket(mut s: Store, name: str) -> u8 needs { std.sys.Fs } {
+    if !valid_segment(name) { return 1 }
+    if !s.buckets.contains(name) { return 1 }
+    let has_objects: bool = any_key_prefix(s.objects.keys(), "$name/")
+    let has_uploads: bool = any_key_prefix(s.uploads.keys(), "$name/")
+    if has_objects || has_uploads { return 2 }
+    if s.buckets.remove(name) is .Some(prev) {
+        if wal_append(mut s, core.WalEntry.DeleteBucket { name: name.clone() }) { return 0 }
+        s.buckets.insert(name.clone(), prev)
+        return 3
+    }
+    1
+}
+
+priv fn any_key_prefix(keys: Vec<str>, prefix: str) -> bool {
+    for k in keys {
+        if k.starts_with(prefix) { return true }
+    }
+    false
+}
+
+/// Number of objects in a bucket (diagnostics/tests). Does not count in-progress multipart uploads.
+pub fn bucket_object_count(s: Store, bucket: str) -> u64 {
+    let n: u64 = 0
+    for k in s.objects.keys() {
+        if k.starts_with("$bucket/") { n += 1 }
+    }
+    n
+}
+
+pub fn set_bucket_cors(mut s: Store, bucket: str, rules: Vec<core.CorsRule>) -> bool needs { std.sys.Fs } {
+    if s.buckets.lookup(bucket) is .Some(b) {
+        let prev: core.BucketMeta = b.clone()
+        let updated: core.BucketMeta = core.BucketMeta { name: b.name.clone(), created_at: b.created_at.clone(), cors: rules.clone() }
+        s.buckets.insert(bucket.clone(), updated.clone())
+        if !wal_append(mut s, core.WalEntry.PutBucket { meta: updated.clone() }) {
+            s.buckets.insert(bucket.clone(), prev)
+            return false
+        }
+        return true
+    }
+    false
+}
+
+pub fn get_bucket_cors(s: Store, bucket: str) -> Option<Vec<core.CorsRule>> {
+    if s.buckets.lookup(bucket) is .Some(b) {
+        return .Some(b.cors.clone())
+    }
+    .None
+}
+
+pub fn delete_bucket_cors(mut s: Store, bucket: str) -> bool needs { std.sys.Fs } {
+    if s.buckets.lookup(bucket) is .Some(b) {
+        let prev: core.BucketMeta = b.clone()
+        let updated: core.BucketMeta = core.BucketMeta { name: b.name.clone(), created_at: b.created_at.clone(), cors: [] }
+        s.buckets.insert(bucket.clone(), updated.clone())
+        if !wal_append(mut s, core.WalEntry.PutBucket { meta: updated.clone() }) {
+            s.buckets.insert(bucket.clone(), prev)
+            return false
+        }
+        return true
+    }
+    false
+}
+
+// ---- objects ---------------------------------------------------------------
+
+pub fn get_object(s: Store, bucket: str, key: str) -> Option<core.ObjectMeta> {
+    if s.objects.lookup(object_id(bucket, key)) is .Some(o) { return .Some(o.clone()) }
+    .None
+}
+
+/// Resolves the stored metadata (preserving `created_at` across overwrites) and appends a
+/// `PutObject` WAL record, rolling back the in-memory entry if the append fails. The blob must
+/// already be in place in the deterministic slot (used by the streaming multipart path).
+pub fn put_object_metadata(mut s: Store, bucket: str, meta: core.ObjectMeta) -> bool needs { std.sys.Fs } {
+    if !valid_segment(bucket) { return false }
+    let id: str = object_id(bucket, meta.key.clone())
+    let prev: Option<core.ObjectMeta> = if s.objects.lookup(id) is .Some(o) { .Some(o.clone()) } else { .None }
+    let created: i64 = if meta.created_at > 0 {
+        meta.created_at
+    } else if prev is .Some(p) {
+        if p.created_at > 0 { p.created_at } else if p.last_modified > 0 { p.last_modified } else { meta.last_modified }
+    } else {
+        meta.last_modified
+    }
+    let stored: core.ObjectMeta = core.ObjectMeta { created_at: created, ..meta.clone() }
+    s.objects.insert(id.clone(), stored.clone())
+    let t0: u64 = std.perf.now_ns()
+    if !wal_append(mut s, core.WalEntry.PutObject { meta: stored.clone() }) {
+        s.prof_meta_ns += std.perf.now_ns() - t0
+        if prev is .Some(p) {
+            s.objects.insert(id, p)
+        } else {
+            let _ = s.objects.remove(id)
+        }
+        return false
+    }
+    s.prof_meta_ns += std.perf.now_ns() - t0
+    true
+}
+
+/// Writes the payload blob atomically (sibling temp + sync + rename), then appends the object
+/// metadata to the WAL. Rolls back the in-memory metadata entry if the WAL append fails.
+pub fn put_object(mut s: Store, bucket: str, meta: core.ObjectMeta, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, meta.key.clone()) else { return false }
+    s.prof_blob_ns = 0
+    s.prof_meta_ns = 0
+    let t0: u64 = std.perf.now_ns()
+    let wrote: bool = blob_write(mut s, slot, bytes, s.durability)
+    s.prof_blob_ns += std.perf.now_ns() - t0
+    if !wrote { return false }
+    put_object_metadata(mut s, bucket, meta)
+}
+
+pub fn read_object_bytes(s: Store, bucket: str, key: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, key) else { return .None }
+    blob_read(s, slot)
+}
+
+/// Reads exactly `[start, start + len)` from an object blob, without loading the whole object for
+/// range and partNumber GETs. Returns None when the range is out of bounds or I/O fails.
+pub fn read_object_range(s: Store, bucket: str, key: str, start: u64, len: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, key) else { return .None }
+    let end: u64 = start + len
+    if s.root.is_empty() {
+        let .Some(blob) = s.mem_blobs.get_view(slot) else { return .None }
+        if end > blob.len() { return .None }
+        if start == 0 && len == blob.len() { return .Some(blob.to_owned()) }
+        let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+        out.push_bytes(blob.view_of()[start..end])
+        return .Some(std.bytes.Bytes.into_vec(move out))
+    }
+    let path: str = "${s.root}/$slot"
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return .None }
+    let data: Option<Vec<u8>> = try { .Some(std.sys.Fs.read_exact_at(fd, start, len)?) } catch { _ => .None }
+    let _ = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
+    data
+}
+
+/// Appends removal of the object metadata to the WAL first (restoring RAM and returning `false`
+/// on failure), then deletes the payload blob best-effort. Returns true when an object existed
+/// and was deleted.
+pub fn delete_object(mut s: Store, bucket: str, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, key) else { return false }
+    let id: str = object_id(bucket, key)
+    s.prof_blob_ns = 0
+    s.prof_meta_ns = 0
+    if s.objects.remove(id) is .Some(prev) {
+        let t0: u64 = std.perf.now_ns()
+        if !wal_append(mut s, core.WalEntry.DeleteObject { bucket: bucket.clone(), key: key.clone() }) {
+            s.prof_meta_ns += std.perf.now_ns() - t0
+            s.objects.insert(id, prev)
+            return false
+        }
+        s.prof_meta_ns += std.perf.now_ns() - t0
+        let _ = blob_delete(mut s, slot)
+        return true
+    }
+    false
+}
+
+/// Objects in a bucket whose key starts with `prefix`, sorted bytewise by key.
+pub fn list_entries(s: Store, bucket: str, prefix: str) -> Vec<core.ListEntry> {
+    let bp: str = "$bucket/"
+    let keys: Vec<str> = []
+    for (id, o) in s.objects.entries() {
+        if id.starts_with(bp) {
+            let key: str = id[bp.len()..id.len()].clone()
+            if key.starts_with(prefix) {
+                keys.push(key)
+            }
+        }
+    }
+    keys.sort()
+    let out: Vec<core.ListEntry> = []
+    for k in keys {
+        if s.objects.lookup(object_id(bucket, k.clone())) is .Some(o) {
+            out.push(core.ListEntry {
+                key: o.key.clone(),
+                size: o.size,
+                etag: o.etag.clone(),
+                last_modified: o.last_modified,
+                storage_class: o.storage_class.clone(),
+            })
+        }
+    }
+    out
+}
+
+// ---- multipart uploads -----------------------------------------------------
+
+pub fn create_upload(mut s: Store, upload: core.UploadMeta) -> bool needs { std.sys.Fs } {
+    if !valid_segment(upload.bucket.clone()) || !valid_segment(upload.upload_id.clone()) { return false }
+    if !bucket_exists(s, upload.bucket.clone()) { return false }
+    let id: str = upload_id(upload.bucket.clone(), upload.upload_id.clone())
+    if s.uploads.contains(id) { return false }
+    s.uploads.insert(id.clone(), upload.clone())
+    if !wal_append(mut s, core.WalEntry.PutUpload { meta: upload.clone() }) {
+        let _ = s.uploads.remove(id)
+        return false
+    }
+    true
+}
+
+pub fn get_upload(s: Store, bucket: str, upload_id_value: str) -> Option<core.UploadMeta> {
+    if !valid_segment(bucket) || !valid_segment(upload_id_value) { return .None }
+    if s.uploads.lookup(upload_id(bucket, upload_id_value)) is .Some(u) { return .Some(u.clone()) }
+    .None
+}
+
+pub fn list_uploads(s: Store, bucket: str) -> Vec<core.UploadMeta> {
+    let bp: str = "$bucket/"
+    let out: Vec<core.UploadMeta> = []
+    for (id, u) in s.uploads.entries() {
+        if id.starts_with(bp) { out.push(u.clone()) }
+    }
+    out
+}
+
+/// Stores a part blob atomically and appends the updated upload metadata to the WAL. Uploading
+/// the same part number replaces the previous part. Rolls back the in-memory upload entry if the
+/// WAL append fails.
+pub fn put_part(mut s: Store, bucket: str, upload_id_value: str, part: core.PartMeta, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_part(bucket, upload_id_value, part.part_number) else { return false }
+    let id: str = upload_id(bucket, upload_id_value)
+    if s.uploads.lookup(id) is .Some(u) {
+        let prev: core.UploadMeta = u.clone()
+        s.prof_blob_ns = 0
+        s.prof_meta_ns = 0
+        let t0: u64 = std.perf.now_ns()
+        let wrote: bool = blob_write(mut s, slot, bytes, s.durability)
+        s.prof_blob_ns += std.perf.now_ns() - t0
+        if !wrote { return false }
+        let parts: Vec<core.PartMeta> = []
+        let replaced: bool = false
+        for p in u.parts {
+            if p.part_number == part.part_number {
+                parts.push(part.clone())
+                replaced = true
+            } else {
+                parts.push(p.clone())
+            }
+        }
+        if !replaced { parts.push(part.clone()) }
+        parts.sort_by { (a: core.PartMeta, b: core.PartMeta) -> Ordering => a.part_number.cmp(b.part_number) }
+        let updated: core.UploadMeta = core.UploadMeta {
+            upload_id: u.upload_id.clone(), bucket: u.bucket.clone(), key: u.key.clone(), initiated: u.initiated,
+            content_type: u.content_type.clone(), headers: u.headers.clone(), user_meta: u.user_meta.clone(),
+            checksum_algorithm: u.checksum_algorithm.clone(), checksum_type: u.checksum_type.clone(),
+            storage_class: u.storage_class.clone(), parts,
+        }
+        s.uploads.insert(id.clone(), updated.clone())
+        let t1: u64 = std.perf.now_ns()
+        if !wal_append(mut s, core.WalEntry.PutUpload { meta: updated.clone() }) {
+            s.prof_meta_ns += std.perf.now_ns() - t1
+            s.uploads.insert(id, prev)
+            return false
+        }
+        s.prof_meta_ns += std.perf.now_ns() - t1
+        return true
+    }
+    false
+}
+
+pub fn read_part_bytes(s: Store, bucket: str, upload_id_value: str, part_number: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_part(bucket, upload_id_value, part_number) else { return .None }
+    blob_read(s, slot)
+}
+
+/// Removes an upload by appending a WAL tombstone first (restoring RAM and returning `false` on
+/// failure), then deleting its part blobs and empty upload directory best-effort. Used by
+/// AbortMultipartUpload and after a successful CompleteMultipartUpload.
+pub fn drop_upload(mut s: Store, bucket: str, upload_id_value: str) -> bool needs { std.sys.Fs } {
+    if !valid_segment(bucket) || !valid_segment(upload_id_value) { return false }
+    let id: str = upload_id(bucket, upload_id_value)
+    if s.uploads.remove(id) is .Some(u) {
+        let t0: u64 = std.perf.now_ns()
+        if !wal_append(mut s, core.WalEntry.DropUpload { bucket: bucket.clone(), uid: upload_id_value.clone() }) {
+            s.prof_meta_ns += std.perf.now_ns() - t0
+            s.uploads.insert(id, u)
+            return false
+        }
+        s.prof_meta_ns += std.perf.now_ns() - t0
+        for p in u.parts {
+            if try_blob_slot_part(bucket, upload_id_value, p.part_number) is .Some(slot) {
+                let _ = blob_delete(mut s, slot)
+            }
+        }
+        if !s.root.is_empty() {
+            try_remove_empty_dir("${s.root}/uploads/$bucket/$upload_id_value")
+        }
+        return true
+    }
+    false
+}

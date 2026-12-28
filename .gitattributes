@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+* text=auto
+*.blood text eol=lf
+*.sh text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+LICENSE text eol=lf
+Dockerfile text eol=lf
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.gz binary
+*.zst binary
+*.tar binary
+*.pdf binary

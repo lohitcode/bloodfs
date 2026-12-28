@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Pure unit tests for the non-server CLI helpers in `commands.blood` (no host dependencies).
+namespace bloodfs
+
+test "version info fields and JSON round trip" {
+    let info: VersionInfo = version_info("too-new")
+    assert info.schema == "bloodfs.version/v1"
+    assert info.product == "bloodfs"
+    assert info.version == core.BUILD_VERSION && info.version == "0.1.0"
+    assert info.compatibilityLine == core.compatibility_line() && info.compatibilityLine == "0.1"
+    assert info.blood == core.BLOOD_VERSION && info.blood == "0.0.24"
+    assert info.dataFormatMin == 1 && info.dataFormatMax == core.DATA_FORMAT_VERSION
+    assert info.dataDirState == "too-new"
+    let encoded: str = std.json.encode(info)
+    assert encoded.contains("\"schema\":\"bloodfs.version/v1\"")
+    assert encoded.contains("\"product\":\"bloodfs\"")
+    assert encoded.contains("\"compatibilityLine\":\"0.1\"")
+    assert encoded.contains("\"dataDirState\":\"too-new\"")
+    assert !encoded.contains("\n")
+    let back: VersionInfo = std.json.decode<VersionInfo>(encoded) ?? version_info("")
+    assert back.schema == "bloodfs.version/v1"
+    assert back.product == "bloodfs"
+    assert back.version == "0.1.0"
+    assert back.compatibilityLine == "0.1"
+    assert back.blood == "0.0.24"
+    assert back.dataFormatMin == 1 && back.dataFormatMax == 1
+    assert back.dataDirState == "too-new"
+    // Each documented data-dir state is carried through verbatim.
+    assert version_info("memory").dataDirState == "memory"
+    assert version_info("not-initialized").dataDirState == "not-initialized"
+    assert version_info("ok").dataDirState == "ok"
+    assert version_info("unreadable").dataDirState == "unreadable"
+}
+
+test "format.json text classification" {
+    let v1: str = "{\"format_version\": 1, \"product\": \"bloodfs\", \"created_with\": \"0.1.0\"}"
+    assert classify_format_text(v1) == "ok"
+    let v99: str = "{\"format_version\": 99, \"product\": \"bloodfs\", \"created_with\": \"9.9.9\"}"
+    assert classify_format_text(v99) == "too-new"
+    assert classify_format_text("{\"format_version\": 0, \"product\": \"bloodfs\", \"created_with\": \"0.0.1\"}") == "ok"
+    assert classify_format_text("not json") == "unreadable"
+    assert classify_format_text("") == "unreadable"
+    assert classify_format_text("[]") == "unreadable"
+    assert classify_format_text("{}") == "unreadable"
+    assert classify_format_text("{\"format_version\": \"one\", \"product\": \"bloodfs\", \"created_with\": \"0.1.0\"}") == "unreadable"
+    assert classify_format_text("{\"format_version\": 1, \"product\": \"bloodfs\"}") == "unreadable"
+}
+
+test "doctor data-dir checks for every state" {
+    let too_new: DoctorCheck = check_data_dir("too-new")
+    assert too_new.name == "data-dir" && too_new.status == "fail"
+    assert too_new.message.contains("newer BloodFS") && too_new.message.contains("upgrade")
+    let unreadable: DoctorCheck = check_data_dir("unreadable")
+    assert unreadable.name == "data-dir" && unreadable.status == "fail"
+    assert unreadable.message.contains("format.json")
+    let memory: DoctorCheck = check_data_dir("memory")
+    assert memory.name == "data-dir" && memory.status == "ok"
+    assert memory.message.contains("memory mode")
+    let not_init: DoctorCheck = check_data_dir("not-initialized")
+    assert not_init.name == "data-dir" && not_init.status == "ok"
+    assert not_init.message.contains("initialized on first serve")
+    let ok: DoctorCheck = check_data_dir("ok")
+    assert ok.name == "data-dir" && ok.status == "ok"
+    assert ok.message.contains("formatVersion 1")
+}
+
+test "doctor format.json detail check" {
+    let good: DoctorCheck = format_detail_check(core.FormatFile { format_version: 1, product: "bloodfs", created_with: "0.1.0" })
+    assert good.name == "data-format" && good.status == "ok"
+    assert good.message.contains("product=bloodfs")
+    assert good.message.contains("format_version=1")
+    assert good.message.contains("created_with=0.1.0")
+    let wrong: DoctorCheck = format_detail_check(core.FormatFile { format_version: 1, product: "not-bloodfs", created_with: "0.1.0" })
+    assert wrong.name == "data-format" && wrong.status == "fail"
+    assert wrong.message.contains("not-bloodfs") && wrong.message.contains("expected 'bloodfs'")
+}
+
+test "doctor profile, credentials and network checks" {
+    let s3_default: str = profile_region_message(core.Profile.S3, "")
+    assert s3_default.contains("profile s3") && s3_default.contains("region us-east-1")
+    let s3_region: str = profile_region_message(core.Profile.S3, "eu-west-1")
+    assert s3_region.contains("profile s3") && s3_region.contains("region eu-west-1")
+    let r2_default: str = profile_region_message(core.Profile.R2, "")
+    assert r2_default.contains("profile r2") && r2_default.contains("region auto")
+    assert r2_default.contains("r2 ignores BLOODFS_REGION")
+    let r2_configured: str = profile_region_message(core.Profile.R2, "us-east-1")
+    assert r2_configured.contains("region auto") && r2_configured.contains("r2 ignores BLOODFS_REGION")
+    assert r2_configured.contains("us-east-1") && r2_configured.contains("unused")
+    // Even a region that differs from the s3 default is ignored on r2.
+    assert profile_region_message(core.Profile.R2, "ap-south-1").contains("region auto")
+
+    let default_creds: DoctorCheck = credential_check(DEFAULT_ACCESS_KEY, DEFAULT_SECRET_KEY)
+    assert default_creds.name == "credentials" && default_creds.status == "warn"
+    assert default_creds.message.contains("documented development credentials")
+    assert default_creds.message.contains("BLOODFS_ACCESS_KEY") && default_creds.message.contains("BLOODFS_SECRET_KEY")
+    assert credential_check("custom-key", DEFAULT_SECRET_KEY).status == "ok"
+    assert credential_check(DEFAULT_ACCESS_KEY, "custom-secret").status == "ok"
+    assert credential_check("custom-key", "custom-secret").message == "custom credentials configured"
+
+    let public: DoctorCheck = network_check("0.0.0.0")
+    assert public.name == "network" && public.status == "warn" && public.message.contains("0.0.0.0")
+    let loopback: DoctorCheck = network_check("127.0.0.1")
+    assert loopback.name == "network" && loopback.status == "ok" && loopback.message.contains("loopback")
+    assert network_check("localhost").status == "ok"
+    assert network_check("").status == "ok"
+}
+
+test "join_csv and bucket validation checks" {
+    assert join_csv([]) == ""
+    let three: Vec<str> = ["a".clone(), "b".clone(), "c".clone()]
+    assert join_csv(three) == "a, b, c"
+
+    let none: DoctorCheck = bucket_check([])
+    assert none.name == "buckets" && none.status == "ok"
+    assert none.message.contains("no buckets pre-created")
+
+    let good: Vec<str> = ["app-uploads".clone(), "logs.2026".clone()]
+    assert invalid_bucket_names(good.clone()).len() == 0
+    let good_check: DoctorCheck = bucket_check(good)
+    assert good_check.name == "buckets" && good_check.status == "ok"
+    assert good_check.message.contains("app-uploads") && good_check.message.contains("logs.2026")
+
+    let bad: Vec<str> = ["app-uploads".clone(), "Bad_Name".clone(), "ab".clone(), "-leading".clone()]
+    let bad_names: Vec<str> = invalid_bucket_names(bad.clone())
+    assert bad_names.len() == 3
+    assert join_csv(bad_names) == "Bad_Name, ab, -leading"
+    let bad_check: DoctorCheck = bucket_check(bad)
+    assert bad_check.name == "buckets" && bad_check.status == "fail"
+    assert bad_check.message.contains("Bad_Name") && bad_check.message.contains("ab") && bad_check.message.contains("-leading")
+    assert !bad_check.message.contains("app-uploads")
+}
+
+test "workspace toolchain pin parsing and check" {
+    assert strip_quotes("\"0.0.24\"") == "0.0.24"
+    assert strip_quotes("  '0.0.24'  ") == "0.0.24"
+    assert strip_quotes(" 0.0.24 ") == "0.0.24"
+    assert strip_quotes("\"\"") == ""
+    assert strip_quotes("\"0.0.24") == "\"0.0.24"
+
+    let ws: str = "// SPDX-License-Identifier: MIT\n\nWorkspace {\n    toolchain: \"0.0.24\"\n    members: [\"core\", \"app\"]\n}\n"
+    assert parse_workspace_toolchain(ws) == .Some("0.0.24".clone())
+    assert parse_workspace_toolchain("Workspace {\n    members: [\"core\"]\n}\n") == .None
+    assert parse_workspace_toolchain("toolchain: \"0.0.25\"\n") == .Some("0.0.25".clone())
+    assert parse_workspace_toolchain("toolchain: ''\n") == .None
+    assert parse_workspace_toolchain("toolchain:\n") == .None
+
+    let matched: DoctorCheck = toolchain_check(.Some(core.BLOOD_VERSION.clone()))
+    assert matched.name == "toolchain" && matched.status == "ok"
+    assert matched.message.contains("Blood 0.0.24") && matched.message.contains("pin matches")
+    let unknown: DoctorCheck = toolchain_check(.None)
+    assert unknown.name == "toolchain" && unknown.status == "ok"
+    assert unknown.message.contains("Blood 0.0.24") && unknown.message.contains("workspace.blood")
+    let mismatch: DoctorCheck = toolchain_check(.Some("9.9.9".clone()))
+    assert mismatch.name == "toolchain" && mismatch.status == "fail"
+    assert mismatch.message.contains("Blood 0.0.24") && mismatch.message.contains("9.9.9")
+}
+
+test "doctor exit code, summary and report round trip" {
+    let ok_only: Vec<DoctorCheck> = [doctor_check("a", "ok", "fine"), doctor_check("b", "warn", "careful")]
+    assert doctor_exit_code(ok_only.clone()) == 0
+    assert doctor_summary(ok_only.clone()) == "1 ok, 1 warn, 0 fail"
+    assert doctor_summary([]) == "0 ok, 0 warn, 0 fail"
+
+    let checks: Vec<DoctorCheck> = [
+        check_data_dir("ok"),
+        doctor_check("profile", "ok", "profile s3 — region us-east-1"),
+        credential_check(DEFAULT_ACCESS_KEY, DEFAULT_SECRET_KEY),
+        doctor_check("port", "warn", "port 9000 is already in use"),
+        doctor_check("buckets", "fail", "invalid bucket name(s)"),
+    ]
+    assert doctor_exit_code(checks.clone()) == 1
+    assert doctor_summary(checks.clone()) == "2 ok, 2 warn, 1 fail"
+    let report: DoctorReport = doctor_report("ok", checks.clone())
+    assert report.schema == "bloodfs.doctor/v1"
+    assert report.version == core.BUILD_VERSION
+    assert !report.ok
+    assert report.dataDirState == "ok"
+    assert report.checks.len() == 5
+    let encoded: str = std.json.encode(report)
+    assert encoded.contains("\"schema\":\"bloodfs.doctor/v1\"")
+    assert encoded.contains("\"ok\":false")
+    assert !encoded.contains("\n")
+    let back: DoctorReport = std.json.decode<DoctorReport>(encoded) ?? doctor_report("", [])
+    assert back.schema == "bloodfs.doctor/v1" && back.version == core.BUILD_VERSION
+    assert !back.ok && back.dataDirState == "ok" && back.checks.len() == 5
+    assert back.checks[0].name == "data-dir" && back.checks[0].status == "ok"
+    assert back.checks[2].name == "credentials" && back.checks[2].status == "warn"
+    assert back.checks[4].name == "buckets" && back.checks[4].status == "fail"
+
+    // A report with only ok/warn checks is ok and exits 0.
+    let green: DoctorReport = doctor_report("memory", ok_only)
+    assert green.ok && green.dataDirState == "memory"
+    assert doctor_exit_code(green.checks.clone()) == 0
+}
+
+test "contract document identity, operations and commands" {
+    let doc: ContractDoc = contract_doc()
+    assert doc.schema == "bloodfs.contract/v1"
+    assert doc.product == "bloodfs"
+    assert doc.version == core.BUILD_VERSION && doc.version == "0.1.0"
+    assert doc.compatibilityLine == "0.1"
+    assert doc.blood == core.BLOOD_VERSION && doc.blood == "0.0.24"
+    assert doc.dataFormatMax == core.DATA_FORMAT_VERSION && doc.dataFormatMax == 1
+    assert join_csv(doc.profiles) == "s3, r2"
+    assert join_csv(doc.cliCommands) == "serve, version, doctor, contract, migrate, help"
+    assert join_csv(doc.exitCodes) == "0, 1, 2, 3, 4, 5"
+    assert join_csv(doc.operations) == "ListBuckets, CreateBucket, HeadBucket, DeleteBucket, GetBucketLocation, PutBucketCors, GetBucketCors, DeleteBucketCors, ListObjectsV2, ListObjects, PutObject, GetObject, HeadObject, DeleteObject, DeleteObjects, CopyObject, CreateMultipartUpload, UploadPart, ListParts, CompleteMultipartUpload, AbortMultipartUpload, ListMultipartUploads"
+    assert join_csv(doc.operations).contains("ListObjectsV2") && join_csv(doc.operations).contains("PutObject")
+    assert join_csv(doc.envVars) == "BLOODFS_PROFILE, BLOODFS_ACCESS_KEY, BLOODFS_SECRET_KEY, BLOODFS_REGION, BLOODFS_DATA_DIR, BLOODFS_PORT, BLOODFS_HOST, BLOODFS_BUCKETS, BLOODFS_LOG_FORMAT, BLOODFS_MAX_BODY_BYTES, BLOODFS_MAX_HEAD_BYTES, BLOODFS_MAX_HEADERS, BLOODFS_CLOCK_SKEW_SECONDS, BLOODFS_AUTO_MIGRATE, BLOODFS_UI, BLOODFS_UI_PORT, BLOODFS_PUBLIC_ENDPOINT, BLOODFS_DURABILITY"
+    assert doc.mcpTools.len() == 0
+    assert join_csv(doc.formats) == "s3, r2"
+}
+
+test "contract document unsupported operations and features" {
+    let doc: ContractDoc = contract_doc()
+    assert join_csv(doc.unsupportedOperations) == "ACLs, tagging, versioning, lifecycle, encryption, website, logging, notification, replication, object-lock, policy, publicAccessBlock, ownershipControls, restore, select, attributes, torrent, analytics, metrics, inventory, accelerate, requestPayment, session, renameObject"
+    assert doc.unsupportedOperations.len() == 24
+    assert join_csv(doc.features) == "sigv4-header, sigv4-presign, aws-chunked, checksums-crc32, checksums-crc32c, checksums-crc64nvme, checksums-sha1, checksums-sha256, cors, virtual-host-localhost, multipart, conditional-writes, range"
+    assert doc.features.len() == 13
+    for f in ["sigv4-header".clone(), "sigv4-presign".clone(), "aws-chunked".clone(), "cors".clone(), "multipart".clone(), "range".clone(), "conditional-writes".clone(), "virtual-host-localhost".clone()] {
+        assert contains_str(doc.features.clone(), f)
+    }
+}
+
+test "contract document limits, schemas, log fields and JSON round trip" {
+    let doc: ContractDoc = contract_doc()
+    assert doc.limits.maxKeyBytes == 1024
+    assert doc.limits.maxListKeys == 1000
+    assert doc.limits.maxPartNumber == 10000
+    assert doc.limits.minPartSizeBytes == 5242880
+    assert doc.limits.presignMaxExpiresSeconds == 604800
+    assert doc.limits.s3MetadataBytes == 2048
+    assert doc.limits.r2MetadataBytes == 8192
+    assert doc.limits.maxBodyBytesDefault == 67108864 && doc.limits.maxBodyBytesDefault == DEFAULT_MAX_BODY
+    assert doc.jsonSchemas.version == "bloodfs.version/v1"
+    assert doc.jsonSchemas.doctor == "bloodfs.doctor/v1"
+    assert doc.jsonSchemas.contract == "bloodfs.contract/v1"
+    assert doc.jsonSchemas.log == "bloodfs.log/v1"
+    assert join_csv(doc.logFields) == "seq, time, requestId, method, path, status, bytesSent, durationMs, errorCode"
+    let encoded: str = std.json.encode(doc)
+    assert encoded.contains("\"schema\":\"bloodfs.contract/v1\"")
+    assert encoded.contains("\"unsupportedOperations\"")
+    assert encoded.contains("\"features\"")
+    assert encoded.contains("\"limits\"") && encoded.contains("\"maxBodyBytesDefault\":67108864")
+    assert encoded.contains("\"jsonSchemas\"") && encoded.contains("\"logFields\"") && encoded.contains("\"formats\"")
+    assert !encoded.contains("\n")
+    let back: ContractDoc = std.json.decode<ContractDoc>(encoded) ?? ContractDoc {
+        schema: "", product: "", version: "", compatibilityLine: "", blood: "", profiles: [], operations: [], cliCommands: [], envVars: [], exitCodes: [], dataFormatMax: 0, mcpTools: [], unsupportedOperations: [], features: [], limits: ContractLimits { maxKeyBytes: 0, maxListKeys: 0, maxPartNumber: 0, minPartSizeBytes: 0, presignMaxExpiresSeconds: 0, s3MetadataBytes: 0, r2MetadataBytes: 0, maxBodyBytesDefault: 0 }, jsonSchemas: ContractJsonSchemas { version: "", doctor: "", contract: "", log: "" }, logFields: [], formats: [],
+    }
+    assert back.schema == "bloodfs.contract/v1" && back.version == "0.1.0"
+    assert back.operations.len() == doc.operations.len()
+    assert contains_str(back.operations.clone(), "ListObjectsV2".clone())
+    assert back.unsupportedOperations.len() == 24 && contains_str(back.unsupportedOperations.clone(), "renameObject".clone())
+    assert back.features.len() == 13 && contains_str(back.features.clone(), "checksums-crc64nvme".clone())
+    assert back.limits.maxKeyBytes == 1024 && back.limits.maxBodyBytesDefault == 67108864
+    assert back.jsonSchemas.log == "bloodfs.log/v1"
+    assert back.logFields.len() == 9 && back.logFields[0] == "seq" && back.logFields[8] == "errorCode"
+    assert join_csv(back.formats) == "s3, r2"
+}
+
+test "migrate exit codes, messages and JSON doc" {
+    assert migrate_exit_code("memory") == 0
+    assert migrate_exit_code("not-initialized") == 0
+    assert migrate_exit_code("ok") == 0
+    assert migrate_exit_code("too-new") == 3
+    assert migrate_exit_code("unreadable") == 1
+
+    let memory_msg: str = migrate_message("memory", false)
+    assert memory_msg.starts_with("bloodfs migrate:") && memory_msg.contains("memory mode")
+    assert migrate_message("memory", true).starts_with("bloodfs migrate --check:")
+    let not_init_msg: str = migrate_message("not-initialized", false)
+    assert not_init_msg.contains("not initialized yet") && not_init_msg.contains("no files were created")
+    let ok_msg: str = migrate_message("ok", false)
+    assert ok_msg.contains("no migration required") && ok_msg.contains("formatVersion 1")
+    assert migrate_message("ok", true).starts_with("bloodfs migrate --check:")
+    let too_new_msg: str = migrate_message("too-new", false)
+    assert too_new_msg.contains("newer than this binary") && too_new_msg.contains("(exit 3)")
+    assert too_new_msg.contains("upgrade BloodFS")
+    let unreadable_msg: str = migrate_message("unreadable", false)
+    assert unreadable_msg.contains("could not be read") && unreadable_msg.contains("(exit 1)")
+
+    let doc: MigrateDoc = migrate_doc("too-new")
+    assert doc.schema == "bloodfs.migrate/v1"
+    assert doc.version == core.BUILD_VERSION
+    assert doc.dataDirState == "too-new"
+    assert !doc.changed
+    assert doc.exitCode == 3
+    let encoded: str = std.json.encode(doc)
+    assert encoded.contains("\"schema\":\"bloodfs.migrate/v1\"")
+    assert encoded.contains("\"changed\":false")
+    assert encoded.contains("\"exitCode\":3")
+    assert !encoded.contains("\n")
+    let back: MigrateDoc = std.json.decode<MigrateDoc>(encoded) ?? migrate_doc("memory")
+    assert back.schema == "bloodfs.migrate/v1" && back.version == "0.1.0"
+    assert back.dataDirState == "too-new" && !back.changed && back.exitCode == 3
+    let ok_doc: MigrateDoc = migrate_doc("ok")
+    assert ok_doc.exitCode == 0 && !ok_doc.changed && ok_doc.dataDirState == "ok"
+    assert migrate_doc("memory").exitCode == 0
+    assert migrate_doc("not-initialized").exitCode == 0
+    assert migrate_doc("unreadable").exitCode == 1
+}
+
+test "migrate --check detection from argv" {
+    let with_check: Vec<str> = ["bloodfs".clone(), "migrate".clone(), "--check".clone()]
+    let with_json: Vec<str> = ["bloodfs".clone(), "migrate".clone(), "--check".clone(), "--json".clone()]
+    let without: Vec<str> = ["bloodfs".clone(), "migrate".clone()]
+    let lookalike: Vec<str> = ["bloodfs".clone(), "migrate".clone(), "--check=false".clone()]
+    assert has_check_flag(with_check)
+    assert has_check_flag(with_json)
+    assert !has_check_flag(without)
+    assert !has_check_flag(lookalike)
+    assert !has_check_flag([])
+}
+
+test "BF-019 and BF-014 config validation helpers" {
+    assert is_valid_host("127.0.0.1")
+    assert is_valid_host("0.0.0.0")
+    assert is_valid_host("localhost")
+    assert is_valid_host("")
+    assert !is_valid_host("evil.example")
+    assert normalize_host("") == "127.0.0.1"
+    assert parse_port("9000") == .Some(9000u16)
+    assert parse_port("0") == .None
+    assert parse_port("65536") == .None
+    assert parse_port("+9000") == .None
+    assert parse_ui_flag("ON") == .Some(true)
+    assert parse_ui_flag("True") == .Some(true)
+    assert parse_ui_flag("1") == .Some(true)
+    assert parse_ui_flag("off") == .Some(false)
+    assert parse_ui_flag("FALSE") == .Some(false)
+    assert parse_ui_flag("0") == .Some(false)
+    assert parse_ui_flag("maybe") == .None
+
+    assert public_endpoint_host("http://s3.local:9000") == "s3.local"
+    assert public_endpoint_scheme("https://s3.local:9443") == "https"
+    assert public_endpoint_authority("https://s3.local:9443") == "s3.local:9443"
+    assert public_endpoint_host("http://[::1]:9000") == "[::1]"
+    assert parse_public_endpoint("http://s3.local:9000/path") == .None
+    assert parse_public_endpoint("http://s3.local?x=1") == .None
+    assert parse_public_endpoint("ftp://s3.local:9000") == .None
+    assert parse_public_endpoint("http://user@s3.local:9000") == .None
+    assert parse_public_endpoint("http://s3.local:70000") == .None
+
+    assert parse_durability("strict") == .Some(.Strict)
+    assert parse_durability("Ordered") == .Some(.Ordered)
+    assert parse_durability(" relaxed ") == .Some(.Relaxed)
+    assert parse_durability("fast") == .None
+    assert durability_name(.Strict) == "strict" && durability_name(.Ordered) == "ordered" && durability_name(.Relaxed) == "relaxed"
+    assert durability_check(.Strict).status == "ok"
+    assert durability_check(.Ordered).status == "ok"
+    assert durability_check(.Relaxed).status == "warn"
+
+    provide { std.sys.Env.Empty } {
+        let c_unk: Config = resolve_config(["--prot=9001".clone()])
+        assert !c_unk.error.is_empty() && c_unk.error.contains("unknown flag")
+        let c_chk: Config = resolve_config(["serve".clone(), "--check".clone()])
+        assert !c_chk.error.is_empty() && c_chk.error.contains("--check")
+        let c_same: Config = resolve_config(["serve".clone(), "--port".clone(), "9000".clone(), "--ui-port".clone(), "9000".clone()])
+        assert !c_same.error.is_empty() && c_same.error.contains("UI port")
+        let c_zero_body: Config = resolve_config(["serve".clone(), "--max-body-bytes".clone(), "0".clone()])
+        assert !c_zero_body.error.is_empty()
+        let c_ok: Config = resolve_config(["serve".clone(), "--ui-port".clone(), "9002".clone(), "--public-endpoint".clone(), "http://s3.local:9000".clone()])
+        assert c_ok.error.is_empty() && c_ok.ui_port == 9002 && c_ok.public_endpoint == "http://s3.local:9000"
+        assert c_ok.durability is .Ordered
+        let c_rel: Config = resolve_config(["serve".clone(), "--durability".clone(), "relaxed".clone()])
+        assert c_rel.error.is_empty() && c_rel.durability is .Relaxed
+        let c_bad: Config = resolve_config(["serve".clone(), "--durability=fast".clone()])
+        assert !c_bad.error.is_empty() && c_bad.error.contains("invalid durability")
+    }
+}

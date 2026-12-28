@@ -1,0 +1,5138 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Static assets embedded in the BloodFS console binary: zero external fonts, scripts, images or CDNs.
+/// The inline theme script is intentionally tiny so it can run before first paint without a flash;
+/// its SHA-256 hash is pinned in the page Content-Security-Policy.
+namespace bloodfs
+
+pub const THEME_SCRIPT: str = r##"(function(){try{var t=localStorage.getItem('bloodfs.theme');if(t==='dark'||t==='light'){document.documentElement.setAttribute('data-theme',t);}}catch(e){}document.documentElement.classList.add('is-booting');})();"##
+
+pub const FAVICON_SVG: str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="8" fill="#b4232c"/><path d="M16 6.5c3.4 4.8 6.6 7.8 6.6 12a6.6 6.6 0 0 1-13.2 0c0-4.2 3.2-7.2 6.6-12z" fill="#ffffff"/><circle cx="13.8" cy="19.8" r="1.7" fill="#b4232c"/></svg>"##
+
+/// Console stylesheet, served at `/assets/app.css`.
+pub const APP_CSS: str = r##"/* bloodfs console — Clean Workbench (Blood Red).
+   Soothing neutral surfaces, soft radii, calm sentence-case typography,
+   uniform soft focus rings, thin non-overlapping scrollbars, ruby-red primary actions.
+   Zero external resources, no blur. */
+:root {
+  color-scheme: dark;
+  --font-display: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  --topbar-h: 52px;
+  --sidebar-w: 272px;
+  --inspector-w: 360px;
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 9999px;
+  --shadow-sm: none;
+  --bg: #060607;
+  --surface-1: #0f0f12;
+  --surface-2: #18181b;
+  --surface-3: #222227;
+  --border: #2c2c31;
+  --border-strong: #3f3f46;
+  --fg: #fafafa;
+  --muted: #a1a1aa;
+  --dim: #94949e;
+  --invert-bg: #fafafa;
+  --invert-fg: #09090b;
+  --primary: #d91e3e;
+  --primary-hover: #be1835;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(217, 30, 62, 0.14);
+  --accent-text: #ff7a8a;
+  --danger: #ff7a8a;
+  --danger-fg: #09090b;
+  --ring: rgba(217, 30, 62, 0.30);
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.12);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.12);
+  --backdrop: rgba(0, 0, 0, 0.65);
+  --diff-bg: rgba(255, 122, 138, 0.22);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.04);
+  --bg: #f5f5f5;
+  --surface-1: #fafafa;
+  --surface-2: #ffffff;
+  --surface-3: #f0f0f3;
+  --border: #dedee2;
+  --border-strong: #c8c8cf;
+  --fg: #18181b;
+  --muted: #52525b;
+  --dim: #5d5d66;
+  --invert-bg: #18181b;
+  --invert-fg: #fafafa;
+  --primary: #be1835;
+  --primary-hover: #9c132b;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(190, 24, 53, 0.08);
+  --accent-text: #be1835;
+  --danger: #be1835;
+  --danger-fg: #ffffff;
+  --ring: rgba(190, 24, 53, 0.20);
+  --success: #166534;
+  --success-soft: rgba(21, 128, 61, 0.10);
+  --warn: #92400e;
+  --warn-soft: rgba(146, 64, 14, 0.08);
+  --backdrop: rgba(24, 24, 27, 0.42);
+  --diff-bg: rgba(190, 24, 53, 0.14);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.04);
+    --bg: #f5f5f5;
+    --surface-1: #fafafa;
+    --surface-2: #ffffff;
+    --surface-3: #f0f0f3;
+    --border: #dedee2;
+    --border-strong: #c8c8cf;
+    --fg: #18181b;
+    --muted: #52525b;
+    --dim: #5d5d66;
+    --invert-bg: #18181b;
+    --invert-fg: #fafafa;
+    --primary: #be1835;
+    --primary-hover: #9c132b;
+    --primary-fg: #ffffff;
+    --primary-soft: rgba(190, 24, 53, 0.08);
+    --accent-text: #be1835;
+    --danger: #be1835;
+    --danger-fg: #ffffff;
+    --ring: rgba(190, 24, 53, 0.20);
+    --success: #166534;
+    --success-soft: rgba(21, 128, 61, 0.10);
+    --warn: #92400e;
+    --warn-soft: rgba(146, 64, 14, 0.08);
+    --backdrop: rgba(24, 24, 27, 0.42);
+    --diff-bg: rgba(190, 24, 53, 0.14);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; height: 100%; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+::selection { background: var(--primary-soft); color: var(--fg); }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; letter-spacing: -0.015em; }
+p { margin: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: var(--accent-text); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+code, pre, .mono { font-family: var(--font-mono); }
+[hidden] { display: none !important; }
+
+/* ---------- initial boot loader (hides default/empty states until data is ready) ---------- */
+.topbar, .workbench { transition: opacity 0.3s ease; }
+html.is-booting .topbar,
+html.is-booting .workbench { opacity: 0; }
+.boot-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: var(--bg);
+  color: var(--muted);
+  text-align: center;
+  opacity: 1;
+  transition: opacity 0.3s ease;
+}
+html.is-booting .boot-loader { display: flex; }
+html.is-booting.is-boot-done .boot-loader { opacity: 0; pointer-events: none; }
+html.is-booting.is-boot-done .topbar,
+html.is-booting.is-boot-done .workbench { opacity: 1; }
+.boot-loader-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--border);
+  border-top-color: var(--primary);
+  animation: boot-spin 0.8s linear infinite;
+}
+.boot-loader-brand {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+}
+.boot-loader-label { font-size: 12px; color: var(--muted); }
+@keyframes boot-spin { to { transform: rotate(360deg); } }
+
+:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--ring);
+}
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+}
+
+/* ---------- thin scrollbars (no content overlap) ---------- */
+.bucket-list,
+.wb-main,
+.inspector-body,
+.table-wrap,
+.code-block,
+.notice {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.bucket-list,
+.wb-main,
+.inspector-body {
+  scrollbar-gutter: stable;
+}
+.bucket-list::-webkit-scrollbar,
+.wb-main::-webkit-scrollbar,
+.inspector-body::-webkit-scrollbar,
+.table-wrap::-webkit-scrollbar,
+.code-block::-webkit-scrollbar,
+.notice::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.bucket-list::-webkit-scrollbar-track,
+.wb-main::-webkit-scrollbar-track,
+.inspector-body::-webkit-scrollbar-track,
+.table-wrap::-webkit-scrollbar-track,
+.code-block::-webkit-scrollbar-track,
+.notice::-webkit-scrollbar-track {
+  background: transparent;
+}
+.bucket-list::-webkit-scrollbar-thumb,
+.wb-main::-webkit-scrollbar-thumb,
+.inspector-body::-webkit-scrollbar-thumb,
+.table-wrap::-webkit-scrollbar-thumb,
+.code-block::-webkit-scrollbar-thumb,
+.notice::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: var(--radius-pill);
+}
+.bucket-list::-webkit-scrollbar-thumb:hover,
+.wb-main::-webkit-scrollbar-thumb:hover,
+.inspector-body::-webkit-scrollbar-thumb:hover,
+.table-wrap::-webkit-scrollbar-thumb:hover,
+.code-block::-webkit-scrollbar-thumb:hover,
+.notice::-webkit-scrollbar-thumb:hover {
+  background: var(--dim);
+}
+
+.sr-only {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0);
+  white-space: nowrap; border: 0;
+}
+.skip-link {
+  position: absolute; left: 12px; top: -80px; z-index: 300;
+  background: var(--primary); color: var(--primary-fg);
+  border-radius: var(--radius);
+  padding: 9px 14px; font-size: 12.5px; font-weight: 500;
+  text-decoration: none;
+}
+.skip-link:focus { top: 8px; }
+.clip-helper { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+
+/* ---------- typography primitives ---------- */
+.micro {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.hint { color: var(--muted); font-size: 12.5px; line-height: 1.55; max-width: 78ch; }
+.dim { color: var(--dim); }
+.is-warn { color: var(--warn); }
+.section-label {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  font-size: 12.5px; font-weight: 600; color: var(--fg); letter-spacing: -0.01em;
+}
+.section-label .count {
+  color: var(--muted); font-weight: 500; font-size: 11.5px;
+  font-family: var(--font-mono);
+  background: var(--surface-3); padding: 1px 6px; border-radius: var(--radius-pill);
+}
+.inline-code {
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--fg);
+  background: var(--surface-3); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 1px 5px; overflow-wrap: anywhere;
+}
+.form-error { color: var(--danger); font-size: 12px; font-weight: 500; line-height: 1.45; }
+.form-error:not(:empty)::before { content: "• "; font-weight: 700; }
+
+/* ---------- top workbench bar (52px) ---------- */
+.topbar {
+  flex: 0 0 var(--topbar-h);
+  height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 16px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border);
+  z-index: 40;
+}
+.topbar-left, .topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.topbar-right { gap: 12px; flex-shrink: 0; }
+.icon-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.icon-btn:hover { background: var(--surface-3); color: var(--fg); }
+.icon-btn:focus-visible { border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); outline: none; }
+.icon-svg { display: block; }
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 15px;
+  letter-spacing: -0.025em;
+  line-height: 1;
+  color: var(--fg);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.wordmark:hover { text-decoration: none; opacity: 0.85; }
+.brand-mark {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--primary);
+  flex: none;
+}
+.topbar-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--success);
+  display: inline-block;
+  flex: none;
+}
+.status-dot.offline { background: var(--danger); }
+
+.control-inline { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.control-inline > label { white-space: nowrap; cursor: pointer; }
+
+.theme-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.theme-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-pill);
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--muted);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.theme-btn:hover { color: var(--fg); }
+.theme-btn[aria-pressed="true"] {
+  background: var(--surface-3);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* ---------- tags / pills ---------- */
+.tag {
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--border);
+  background: var(--surface-3);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  font-size: 11.5px; font-weight: 500; line-height: 1.4;
+  white-space: nowrap; color: var(--muted);
+}
+.tag-solid { background: var(--invert-bg); color: var(--invert-fg); border-color: var(--invert-bg); font-weight: 600; }
+.tag-primary { background: var(--primary-soft); color: var(--accent-text); border-color: transparent; font-weight: 600; }
+.tag-danger { background: var(--primary-soft); color: var(--danger); border-color: transparent; font-weight: 600; }
+.tag-multipart { background: var(--primary-soft); color: var(--accent-text); border-color: transparent; font-family: var(--font-mono); font-size: 11px; }
+
+/* ---------- 3-pane workbench shell ---------- */
+.workbench {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  overflow: hidden;
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: var(--backdrop);
+}
+.drawer-mobile-head {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+}
+
+/* resize handles */
+.resizer {
+  flex: 0 0 1px;
+  width: 1px;
+  background: var(--border);
+  cursor: col-resize;
+  position: relative;
+  touch-action: none;
+  z-index: 10;
+}
+.resizer::before {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0; left: -3px; right: -3px;
+}
+.resizer::after {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0; left: -1px; right: -1px;
+  background: transparent;
+  transition: background-color 0.12s ease;
+}
+.resizer:hover::after,
+.resizer:focus-visible::after,
+body.is-resizing .resizer.is-active::after {
+  background: var(--primary);
+}
+.resizer:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+body.is-resizing { cursor: col-resize; user-select: none; }
+
+/* ---------- left sidebar ---------- */
+.wb-sidebar {
+  flex: 0 0 var(--sidebar-w);
+  width: var(--sidebar-w);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+  overflow: hidden;
+}
+body.sidebar-collapsed .wb-sidebar,
+body.sidebar-collapsed #sidebar-resizer {
+  display: none;
+}
+
+.sidebar-endpoint {
+  flex: 0 0 auto;
+  padding: 14px 12px 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.endpoint-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+}
+.endpoint-strip-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-stats {
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 2px;
+}
+
+.sidebar-buckets {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 12px 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+.sidebar-section-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+.create-bucket-form {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+}
+.sidebar-controls {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 3px 4px;
+}
+.sort-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sort-row .sort-row-field { flex: 1 1 auto; min-width: 0; }
+.sort-dir-btn { flex: 0 0 auto; width: 32px; padding: 0; }
+.sort-dir-icon { display: inline-flex; align-items: center; justify-content: center; }
+.bucket-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 10px 6px 6px 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 140px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+.bucket-item { margin: 0; }
+.bucket-btn {
+  appearance: none;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+.bucket-btn:hover { background: var(--surface-3); color: var(--fg); }
+.bucket-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+.bucket-btn[aria-current="true"] {
+  background: var(--primary-soft);
+  color: var(--accent-text);
+}
+.bucket-name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.bucket-btn[aria-current="true"] .bucket-name { font-weight: 600; }
+.bucket-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--dim);
+  white-space: nowrap;
+  flex: none;
+}
+.bucket-btn[aria-current="true"] .bucket-meta { color: var(--accent-text); opacity: 0.85; }
+.sidebar-empty {
+  padding: 12px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sidebar-nav {
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.sidebar-tablist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px;
+}
+.nav-tab {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  padding: 7px 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+}
+.nav-tab:hover { background: var(--surface-3); color: var(--fg); }
+.nav-tab[aria-selected="true"] {
+  background: var(--surface-2);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.nav-tab:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+.error-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-soft);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sidebar-footer {
+  flex: 0 0 auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--dim);
+}
+.sidebar-version { font-size: 11px; color: var(--muted); }
+.sidebar-fine { font-size: 11px; color: var(--dim); }
+
+/* ---------- main workspace ---------- */
+.wb-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 20px 24px 36px;
+  background: var(--bg);
+  outline: none;
+}
+.tab-panel { display: flex; flex-direction: column; gap: 18px; }
+.tab-panel:focus-visible { outline: none; }
+
+.pane-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.pane-head-title { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pane-title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.pane-subtitle { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* cards & blocks */
+.rule-grid { display: grid; gap: 16px; }
+.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cell {
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+.cell > .section-label { margin-bottom: 10px; }
+.block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+  padding: 18px 20px;
+}
+.block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.block-head > .section-label { margin-bottom: 0; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mt-12 { margin-top: 12px; }
+
+/* ---------- forms & custom selects ---------- */
+.input {
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 12px;
+  background-color: var(--surface-3);
+  color: var(--fg);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-family: var(--font-display);
+  font-size: 13px;
+  line-height: 1.4;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+.input.mono { font-family: var(--font-mono); font-size: 12px; }
+.input-compact {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.input::placeholder { color: var(--dim); opacity: 1; }
+.input:hover:not(:disabled) { border-color: var(--border-strong); background-color: var(--surface-2); }
+.input:focus-visible,
+select.input:focus-visible,
+textarea.input:focus-visible {
+  outline: none;
+  background-color: var(--surface-2);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.input:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+.select-wrap-inline {
+  width: auto;
+  flex: 0 0 auto;
+}
+.select-wrap::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: translateY(-65%) rotate(45deg);
+  pointer-events: none;
+  transition: border-color 0.14s ease;
+}
+.select-wrap:hover::after,
+.select-wrap:focus-within::after {
+  border-color: var(--fg);
+}
+select.input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 34px 0 12px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+select.input-compact {
+  padding: 0 32px 0 10px;
+}
+.select-inline {
+  width: auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 32px 0 11px;
+  font-size: 12.5px;
+}
+
+textarea.input {
+  height: auto;
+  padding: 10px 12px;
+  resize: vertical;
+  min-height: 80px;
+}
+input[type="file"].input {
+  height: auto;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+input[type="file"].input::file-selector-button {
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--primary);
+  color: var(--primary-fg);
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  margin-right: 10px;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+input[type="file"].input::file-selector-button:hover { background: var(--primary-hover); }
+
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.field-grow { flex: 1 1 200px; }
+.field-sort { flex: 0 1 220px; }
+.field-select { flex: 0 1 180px; }
+.field-narrow { flex: 0 1 130px; }
+.field-log-bucket { flex: 0 0 auto; }
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.check:hover { color: var(--fg); }
+input[type="checkbox"] { accent-color: var(--primary); width: 15px; height: 15px; margin: 0; border-radius: var(--radius-sm); }
+
+.toolbar { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.toolbar-spacer { flex: 1 1 auto; }
+
+/* ---------- buttons & actions ---------- */
+.btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--surface-3); text-decoration: none; }
+.btn:focus-visible { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--ring); }
+.btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.btn-primary {
+  background: var(--primary);
+  color: var(--primary-fg);
+  border-color: var(--primary);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  color: var(--primary-fg);
+  border-color: var(--primary-hover);
+}
+.btn-secondary {
+  background: var(--surface-2);
+  color: var(--fg);
+  border-color: var(--border);
+}
+.btn-danger {
+  background: var(--surface-2);
+  color: var(--danger);
+  border-color: var(--border);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--primary-soft);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.btn-sm { height: 32px; min-height: 32px; padding: 0 12px; font-size: 12.5px; }
+.btn-xs { height: 26px; min-height: 26px; padding: 0 9px; font-size: 12px; border-radius: var(--radius); }
+.btn-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.link-action {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 2px 4px;
+  margin: -2px -4px;
+  cursor: pointer;
+  color: var(--accent-text);
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.link-action:hover { background: var(--primary-soft); text-decoration: none; }
+.link-action.danger { color: var(--danger); }
+.link-action.is-armed { color: var(--danger); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+.link-action-sm { font-size: 12px; }
+
+.key-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  vertical-align: middle;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 1px 2px;
+  margin: -1px -2px;
+  cursor: pointer;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.key-btn:hover, .key-btn:focus-visible { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; }
+.key-btn.is-folder { font-weight: 600; }
+.obj-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--muted); }
+.obj-icon.is-folder { color: var(--accent-text); }
+.key-btn:hover .obj-icon, .key-btn:focus-visible .obj-icon { color: inherit; }
+.obj-name { min-width: 0; }
+
+/* ---------- empty states ---------- */
+.empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  padding: 28px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  background: var(--surface-1);
+}
+.empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.empty p { color: var(--muted); font-size: 12.5px; line-height: 1.55; max-width: 70ch; }
+
+/* ---------- browse workspace ---------- */
+.object-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.object-card.is-dragging { outline: 2px dashed var(--primary); outline-offset: 4px; border-radius: var(--radius-lg); }
+.upload-drawer {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.upload-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.action-row { display: flex; gap: 10px 14px; align-items: flex-end; flex-wrap: wrap; }
+.action-row .field { flex: 1 1 240px; }
+#upload-status { font-size: 12px; color: var(--muted); }
+
+.browse-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.browse-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.browse-filter-row { align-items: center; }
+.breadcrumbs {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0;
+  font-family: var(--font-mono); font-size: 12.5px;
+}
+.crumb {
+  appearance: none; background: transparent; border: 0; border-radius: var(--radius-sm);
+  padding: 2px 6px; cursor: pointer;
+  color: var(--muted); font-family: var(--font-mono); font-size: 12.5px;
+}
+.crumb:hover, .crumb:focus-visible { background: var(--surface-3); color: var(--fg); }
+.crumb-current { padding: 2px 6px; color: var(--fg); font-weight: 600; }
+.crumb-sep { color: var(--dim); user-select: none; }
+.browse-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* details fold */
+details.fold {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+details.fold > summary {
+  cursor: pointer;
+  list-style-position: inside;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+details.fold > summary:hover { background: var(--surface-3); }
+details.fold[open] > summary { border-bottom: 1px solid var(--border); }
+details.fold > form { padding: 14px; }
+details.fold .code-block { border: 0; border-radius: 0; }
+
+/* ---------- tables ---------- */
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+  padding-bottom: 2px;
+}
+.table { width: 100%; border-collapse: collapse; }
+.table th {
+  text-align: left;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.table tbody tr:last-child td { border-bottom: 0; }
+.table tbody tr:hover td { background: var(--surface-3); }
+.table tbody tr.is-selected td { background: var(--primary-soft); }
+.table tbody tr.is-clickable { cursor: pointer; }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.table .nowrap { white-space: nowrap; }
+.table .key-cell { max-width: 360px; overflow-wrap: anywhere; }
+.actions-cell { white-space: nowrap; text-align: right; }
+.actions-cell > * + * { margin-left: 12px; }
+.type-cell { white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--font-mono); font-size: 11.5px; }
+.ts-cell { white-space: nowrap; color: var(--muted); font-size: 12px; }
+
+/* Activity table: compact responsive widths so all columns + Inspect SigV4 fit at 1440x900 */
+.log-table { width: 100%; min-width: 0; }
+.log-table th { padding: 9px 8px; font-size: 11.5px; }
+.log-table td { padding: 9px 8px; font-size: 11.5px; vertical-align: top; }
+.log-table th:first-child, .log-table td:first-child { padding-left: 12px; }
+.log-table th:last-child, .log-table td:last-child { padding-right: 12px; }
+.log-path { max-width: 170px; overflow-wrap: anywhere; word-break: break-word; }
+.log-id {
+  color: var(--muted);
+  white-space: nowrap;
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.log-err-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.is-ok { color: var(--success); font-weight: 500; }
+.is-muted { color: var(--muted); }
+.is-error { color: var(--danger); font-weight: 600; }
+.log-filter-btn[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--primary-fg);
+  border-color: var(--primary);
+}
+.log-filter-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--primary-hover);
+  color: var(--primary-fg);
+  border-color: var(--primary-hover);
+}
+
+/* Paginated panes (Activity log + Objects) fill the workspace so their tables scroll on
+   their own and the pager (page summary, numbers, rows-per-page) stays visible at the bottom. */
+#panel-logs:not([hidden]),
+#panel-browse:not([hidden]) { height: 100%; min-height: 0; }
+#panel-logs #log-table-wrap { flex: 1 1 auto; min-height: 140px; overflow: auto; }
+#panel-logs #log-table-wrap thead th { position: sticky; top: 0; z-index: 2; }
+#panel-browse #browse-content:not([hidden]) { flex: 1 1 auto; min-height: 0; }
+#panel-browse #objects-table { flex: 1 1 auto; min-height: 140px; overflow: auto; }
+#panel-browse #objects-table thead th { position: sticky; top: 0; z-index: 2; }
+#panel-logs #log-pager,
+#panel-browse #objects-pager { flex: 0 0 auto; }
+
+/* Pagination (shared by the Activity log and object list) */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-sm);
+}
+.pager-summary { margin: 0; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pager-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pager-numbers { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.pager-btn {
+  min-width: 32px;
+  padding: 0 8px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.pager-btn[aria-current="page"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-fg);
+}
+.pager-btn[aria-current="page"]:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+  color: var(--primary-fg);
+}
+.pager-gap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.pager-size { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+
+.sigv4-inspect-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--primary-soft);
+  color: var(--accent-text);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.sigv4-inspect-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+/* ---------- keys, snippets, settings ---------- */
+.copy-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 14px; }
+.value {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+  padding: 7px 10px;
+  overflow-wrap: anywhere;
+}
+.copy-row .value { flex: 1 1 180px; }
+.cred-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.cred {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.cred-label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.cred .value { background: var(--surface-2); }
+.presign-result { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 14px; }
+.url-field { min-height: 72px; resize: vertical; word-break: break-all; color: var(--fg); }
+.code-block {
+  margin: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fg);
+  white-space: pre;
+  tab-size: 2;
+  max-height: 300px;
+}
+.code-block.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.snippet-list { display: flex; flex-direction: column; gap: 16px; margin-top: 12px; }
+.snippet { padding-top: 14px; border-top: 1px solid var(--border); }
+.snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.snippet-head h3, .snippet-head h4 { font-size: 13px; font-weight: 600; color: var(--fg); }
+
+.profile-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.meta-grid { display: grid; grid-template-columns: minmax(108px, max-content) minmax(0, 1fr); margin: 0; border-top: 1px solid var(--border); }
+.meta-grid dt {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 7px 14px 7px 0;
+  border-bottom: 1px solid var(--border);
+}
+.meta-grid dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+#profile-summary { margin-bottom: 12px; }
+#cors-card-body > * + * { margin-top: 10px; }
+.cors-editor { margin-top: 10px; }
+.cors-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.cors-textarea { min-height: 220px; padding: 12px 14px; background: var(--surface-1); font-size: 12px; line-height: 1.55; white-space: pre; tab-size: 2; }
+.cors-help { margin-top: 10px; }
+.danger-zone { border-color: var(--border); }
+.danger-zone-title { color: var(--danger); }
+.danger-zone .btn-danger { margin-top: 10px; }
+.confirm-box {
+  margin-top: 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-lg);
+  background: var(--primary-soft);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.confirm-box p { font-size: 13px; }
+
+/* ---------- activity stats ---------- */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+.stat {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+}
+.stat-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.stat-value {
+  display: block;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: clamp(18px, 1.8vw, 24px);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.stat-value-sm {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--muted);
+  padding-top: 3px;
+}
+.poll-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.dot { width: 7px; height: 7px; border-radius: var(--radius-pill); background: var(--success); display: inline-block; flex: none; }
+.dot.paused { background: var(--dim); }
+.dot.offline { background: var(--danger); }
+@media (prefers-reduced-motion: no-preference) {
+  .dot.live { animation: blink 1.8s ease-in-out infinite; }
+}
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* ---------- right-hand inspector ---------- */
+.wb-inspector {
+  flex: 0 0 var(--inspector-w);
+  width: var(--inspector-w);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+  overflow: hidden;
+}
+body.inspector-collapsed .wb-inspector,
+body.inspector-collapsed #inspector-resizer {
+  display: none;
+}
+.inspector-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-1);
+}
+.inspector-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.inspector-title {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 18px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.inspector-empty {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  padding: 18px 16px;
+}
+.inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.preview-block { display: flex; flex-direction: column; gap: 8px; }
+.preview-label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.preview-text { max-height: 260px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-2); }
+.preview-img {
+  max-width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  align-self: flex-start;
+}
+.preview-none {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  padding: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.detail-section h3 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.sigv4-stack { display: flex; flex-direction: column; gap: 8px; }
+.sigv4-sig {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  padding: 10px 12px;
+  min-width: 0;
+}
+.sigv4-sig .value {
+  display: block;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  margin-top: 4px;
+  word-break: break-all;
+  font-size: 11px;
+}
+.sig-diff { background: var(--diff-bg); color: var(--danger); font-weight: 700; border-radius: 2px; padding: 0 1px; }
+
+/* ---------- toasts ---------- */
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toasts-group { display: flex; flex-direction: column; gap: 8px; }
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: var(--invert-bg);
+  color: var(--invert-fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 10px 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.toast-error { background: var(--danger); color: var(--danger-fg); border-color: var(--danger); }
+.toast-msg { flex: 1 1 auto; overflow-wrap: anywhere; }
+.toast-close {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 3px;
+  cursor: pointer;
+  color: inherit;
+  font-size: 12px;
+  opacity: 0.75;
+}
+.toast-close:hover { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .toast { animation: toast-in 0.16s ease-out; }
+}
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* ---------- responsive (< 960px slide-over drawers) ---------- */
+@media (max-width: 1180px) {
+  .col-opt-lg { display: none; }
+  .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 959px) {
+  .resizer { display: none !important; }
+  body.sidebar-collapsed .wb-sidebar,
+  body.inspector-collapsed .wb-inspector { display: flex; }
+
+  .wb-sidebar {
+    position: fixed;
+    top: 0; bottom: 0; left: 0;
+    width: min(320px, 88vw);
+    z-index: 120;
+    border-right: 1px solid var(--border-strong);
+    transform: translateX(-105%);
+    visibility: hidden;
+  }
+  body.sidebar-mobile-open .wb-sidebar {
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .wb-inspector {
+    position: fixed;
+    top: 0; bottom: 0; right: 0;
+    width: min(380px, 92vw);
+    z-index: 120;
+    border-left: 1px solid var(--border-strong);
+    transform: translateX(105%);
+    visibility: hidden;
+  }
+  body.inspector-mobile-open .wb-inspector {
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .drawer-mobile-head { display: flex; }
+  .wb-main { padding: 16px 16px 28px; }
+  .cols-2 { grid-template-columns: 1fr; }
+  .cred-row { grid-template-columns: 1fr; }
+  .topbar-meta { display: none; }
+}
+@media (max-width: 640px) {
+  .col-opt { display: none; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .topbar { padding: 0 10px; gap: 8px; }
+  .topbar-right { gap: 8px; }
+  .theme-btn { padding: 4px 8px; font-size: 11.5px; }
+  .objects-table { min-width: 340px; }
+  .meta-grid { grid-template-columns: 1fr; }
+  .meta-grid dt { padding: 8px 0 2px; border-bottom: 0; }
+  .meta-grid dd { padding: 0 0 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
+}
+
+/* ---------- custom dropdown menus (zero native OS popups) ---------- */
+.bui-select-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+.select-wrap.is-custom::after { display: none; }
+.bui-select-trigger {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: var(--surface-3);
+  color: var(--fg);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+.bui-select-trigger.is-compact {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.bui-select-trigger.is-inline {
+  width: auto;
+  min-width: 112px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.bui-select-trigger:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+.bui-select-trigger[aria-expanded="true"],
+.bui-select-trigger:focus-visible {
+  outline: none;
+  background: var(--surface-2);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.bui-select-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
+.bui-select-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.bui-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bui-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: currentColor;
+}
+.bui-select-chevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform 0.16s ease, color 0.14s ease;
+}
+.bui-select-trigger:hover .bui-select-chevron,
+.bui-select-trigger[aria-expanded="true"] .bui-select-chevron {
+  color: var(--fg);
+}
+.bui-select-trigger[aria-expanded="true"] .bui-select-chevron {
+  transform: rotate(180deg);
+}
+.bui-select-menu {
+  position: fixed;
+  z-index: 400;
+  min-width: 172px;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.20);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+:root[data-theme="light"] .bui-select-menu {
+  box-shadow: 0 12px 30px rgba(24, 24, 27, 0.12), 0 2px 6px rgba(24, 24, 27, 0.06);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) .bui-select-menu {
+    box-shadow: 0 12px 30px rgba(24, 24, 27, 0.12), 0 2px 6px rgba(24, 24, 27, 0.06);
+  }
+}
+.bui-select-menu::-webkit-scrollbar { width: 6px; }
+.bui-select-menu::-webkit-scrollbar-track { background: transparent; }
+.bui-select-menu::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-pill); }
+.bui-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.35;
+  color: var(--fg);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.10s ease, color 0.10s ease;
+}
+.bui-select-option.is-active,
+.bui-select-option:hover {
+  background: var(--surface-3);
+}
+.bui-select-option[aria-selected="true"] {
+  background: var(--primary-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.bui-select-option[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.bui-select-opt-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.bui-select-opt-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bui-select-check {
+  display: inline-flex;
+  flex: 0 0 auto;
+  opacity: 0;
+}
+.bui-select-option[aria-selected="true"] .bui-select-check { opacity: 1; }
+.bui-select-empty {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--dim);
+  text-align: center;
+}
+
+/* ---------- panel toggle buttons (open/closed state indicator) ---------- */
+.pane-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pane-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.pane-toggle-btn[aria-expanded="true"] {
+  background: var(--primary-soft);
+  border-color: transparent;
+  color: var(--accent-text);
+}
+.pane-toggle-btn[aria-expanded="true"]:hover {
+  background: var(--primary-soft);
+  border-color: var(--border-strong);
+}
+
+/* ---------- virtualized bucket list ---------- */
+.bucket-list-virtual {
+  position: relative;
+  display: block;
+  padding: 0;
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.bucket-v-spacer {
+  position: relative;
+  width: 100%;
+}
+.bucket-v-item {
+  position: absolute;
+  left: 0;
+  right: 4px;
+  height: 34px;
+  padding: 1px 0;
+}
+
+/* keep objects table compact so actions stay visible at 1440px */
+.objects-table th, .objects-table td { padding: 9px 10px; }
+
+/* ---------- custom toggle switch (replaces native checkbox) ---------- */
+input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  flex: 0 0 34px;
+  margin: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-3);
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.14s ease;
+}
+input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background: var(--fg);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+input[type="checkbox"]:checked {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+input[type="checkbox"]:checked::after {
+  transform: translateX(14px);
+  background: #ffffff;
+}
+input[type="checkbox"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--ring);
+}"##
+
+/// Console application script, served at `/assets/app.js`.
+pub const APP_JS: str = r##"/* bloodfs console — vanilla JS, no dependencies, no inline handlers, DOM built with textContent only. */
+(function () {
+  'use strict';
+
+  var THEME_KEY = 'bloodfs.theme';
+  var SIDEBAR_W_KEY = 'bloodfs.sidebarW';
+  var INSPECTOR_W_KEY = 'bloodfs.inspectorW';
+  var SIDEBAR_COLLAPSED_KEY = 'bloodfs.sidebarCollapsed';
+  var INSPECTOR_COLLAPSED_KEY = 'bloodfs.inspectorCollapsed';
+  var SIDEBAR_MIN = 200, SIDEBAR_MAX = 420, SIDEBAR_DEFAULT = 272;
+  var INSPECTOR_MIN = 260, INSPECTOR_MAX = 520, INSPECTOR_DEFAULT = 360;
+  var DESKTOP_BP = 960;
+  var MASK = '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022';
+  var TABS = ['browse', 'logs', 'keys', 'settings'];
+  var MAX_LOG_ROWS = 1000;
+  var LOG_PAGE_SIZES = [10, 25, 50, 100];
+  var LOG_PAGE_SIZE_DEFAULT = 10;
+  var OBJECT_PAGE_SIZES = [10, 25, 50, 100];
+  var OBJECT_PAGE_SIZE_DEFAULT = 10;
+  var OBJECT_SORT_FIELDS = ['modified', 'created', 'name', 'size', 'type'];
+  var BUCKET_SORT_FIELDS = ['name', 'created', 'objects', 'size'];
+  var OBJECT_SORT_DEFAULT_DIR = { modified: 'desc', created: 'desc', name: 'asc', size: 'desc', type: 'asc' };
+  var BUCKET_SORT_DEFAULT_DIR = { name: 'asc', created: 'desc', objects: 'desc', size: 'desc' };
+  var OBJECT_SORTS = ['modified-desc', 'modified-asc', 'created-desc', 'created-asc', 'name-asc', 'name-desc', 'size-desc', 'size-asc', 'type-asc', 'type-desc'];
+  var BUCKET_SORTS = ['name-asc', 'name-desc', 'created-desc', 'created-asc', 'objects-desc', 'objects-asc', 'size-desc', 'size-asc'];
+  var LOG_FILTERS = ['all', 'errors', 'cors', 'multipart', 'bucket'];
+
+  var state = {
+    info: null,
+    theme: 'system',
+    tab: 'browse',
+    buckets: [],
+    bucketSearch: '',
+    bucketSort: 'name-asc',
+    bucket: null,
+    prefix: '',
+    flat: false,
+    objectSearch: '',
+    objectSort: 'modified-desc',
+    objects: [],
+    prefixes: [],
+    truncated: false,
+    objectsLoaded: false,
+    objectPage: 1,
+    objectPageSize: OBJECT_PAGE_SIZE_DEFAULT,
+    pendingObjectKey: null,
+    pendingObjectBucket: null,
+    selectedObject: null,
+    selectedObjectEtag: '',
+    inspectorMode: 'empty',
+    inspectorRequestId: '',
+    revealAccess: false,
+    revealSecret: false,
+    revealedSecret: null,
+    presign: null,
+    presignBucket: null,
+    corsLoadedFor: null,
+    corsDirty: false,
+    uploads: [],
+    logs: [],
+    logFilter: 'all',
+    logBucketFilter: '',
+    logPage: 1,
+    logPageSize: LOG_PAGE_SIZE_DEFAULT,
+    logsRendered: false,
+    lastLogAnnounceMs: 0,
+    pendingLogAnnounceCount: 0,
+    stats: null,
+    logSeq: 0,
+    logPaused: false,
+    logInFlight: false,
+    logOffline: false,
+    logTimer: null,
+    routeReady: false,
+    suppressRouteSync: false,
+    sidebarCollapsed: false,
+    inspectorCollapsed: false,
+    sidebarW: SIDEBAR_DEFAULT,
+    inspectorW: INSPECTOR_DEFAULT
+  };
+
+  // ---------------------------------------------------------------- helpers
+
+  function $(id) { return document.getElementById(id); }
+
+  function el(tag, attrs) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (k) {
+        var v = attrs[k];
+        if (v === null || v === undefined || v === false) return;
+        if (k === 'className') { node.className = v; }
+        else if (k === 'text') { node.textContent = String(v); }
+        else if (k === 'on') { Object.keys(v).forEach(function (ev) { node.addEventListener(ev, v[ev]); }); }
+        else if (v === true) { node.setAttribute(k, ''); }
+        else { node.setAttribute(k, String(v)); }
+      });
+    }
+    for (var i = 2; i < arguments.length; i++) {
+      appendChild(node, arguments[i]);
+    }
+    return node;
+  }
+
+  function appendChild(node, child) {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) { child.forEach(function (c) { appendChild(node, c); }); return; }
+    if (child instanceof Node) { node.appendChild(child); }
+    else { node.appendChild(document.createTextNode(String(child))); }
+  }
+
+  function clear(node) { if (node) { while (node.firstChild) node.removeChild(node.firstChild); } }
+  function setText(id, text) { var n = $(id); if (n) n.textContent = (text === null || text === undefined) ? '' : String(text); }
+  function show(id, visible) { var n = $(id); if (n) n.hidden = !visible; }
+
+  function isDesktop() { return window.innerWidth >= DESKTOP_BP; }
+
+  function storeGet(key) {
+    try { return window.localStorage.getItem(key); } catch (e) { return null; }
+  }
+  function storeSet(key, val) {
+    try { window.localStorage.setItem(key, String(val)); } catch (e) { /* storage unavailable */ }
+  }
+  function storeDel(key) {
+    try { window.localStorage.removeItem(key); } catch (e) { /* storage unavailable */ }
+  }
+
+  function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+
+  function qs(params) {
+    return Object.keys(params).filter(function (k) {
+      return params[k] !== undefined && params[k] !== null;
+    }).map(function (k) {
+      return encodeURIComponent(k) + '=' + encodeURIComponent(String(params[k]));
+    }).join('&');
+  }
+
+  function getCsrfToken() {
+    var m = document.querySelector('meta[name="bloodfs-csrf"]');
+    return m ? (m.getAttribute('content') || '') : '';
+  }
+
+  async function api(path, opts) {
+    var method = String((opts && opts.method) || 'GET').toUpperCase();
+    var headers = new Headers((opts && opts.headers) || {});
+    if (method === 'POST' || method === 'PUT' || method === 'DELETE' || method === 'PATCH') {
+      var csrf = getCsrfToken();
+      if (csrf && !headers.has('X-BloodFS-CSRF')) {
+        headers.set('X-BloodFS-CSRF', csrf);
+      }
+    }
+    var init = Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}, { headers: headers });
+    var res;
+    try {
+      res = await fetch(path, init);
+    } catch (e) {
+      var netErr = new Error('Cannot reach the bloodfs server. Is it still running?');
+      netErr.network = true;
+      throw netErr;
+    }
+    var text = await res.text();
+    var data = null;
+    if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
+    if (!res.ok) {
+      var msg = (data && typeof data.error === 'string' && data.error) ? data.error : ('Request failed with HTTP ' + res.status);
+      var err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  function toast(message, kind) {
+    var isErr = kind === 'error';
+    var root = $(isErr ? 'toasts-alert' : 'toasts-status') || $('toasts');
+    var node = el('div', { className: 'toast' + (isErr ? ' toast-error' : ''), role: isErr ? 'alert' : 'status' });
+    var msg = el('span', { className: 'toast-msg', text: message });
+    var close = el('button', { type: 'button', className: 'toast-close', 'aria-label': 'Dismiss notification' }, '\u2715');
+    close.addEventListener('click', function () { if (node.parentNode) node.parentNode.removeChild(node); });
+    node.appendChild(msg);
+    node.appendChild(close);
+    root.appendChild(node);
+    var ttl = isErr ? 8000 : 3500;
+    window.setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, ttl);
+  }
+
+  function announcePolite(message) {
+    var sr = $('sr-status');
+    if (sr) {
+      sr.textContent = '';
+      window.setTimeout(function () { sr.textContent = message; }, 10);
+    }
+  }
+
+  function fallbackCopy(text) {
+    var ta = el('textarea', { className: 'clip-helper', readonly: true, 'aria-hidden': 'true', tabindex: '-1' });
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    if (!ok) throw new Error('copy failed');
+  }
+
+  async function copyText(text, okMessage) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        fallbackCopy(text);
+      }
+      toast(okMessage || 'Copied to clipboard');
+    } catch (e) {
+      toast('Copy failed — select the text and copy manually', 'error');
+    }
+  }
+
+  function shq(s) {
+    return "'" + String(s).replace(/'/g, "'\\''") + "'";
+  }
+
+  function fmtBytes(n) {
+    if (n === null || n === undefined || isNaN(n)) return '—';
+    n = Number(n);
+    if (n < 1024) return n + ' B';
+    var units = ['KiB', 'MiB', 'GiB', 'TiB'];
+    var v = n, i = -1;
+    do { v = v / 1024; i++; } while (v >= 1024 && i < units.length - 1);
+    var digits = v >= 100 ? 0 : (v >= 10 ? 1 : 2);
+    return v.toFixed(digits) + ' ' + units[i];
+  }
+
+  function fmtClock(iso) {
+    if (!iso) return '—';
+    var m = /T(\d\d:\d\d:\d\d)/.exec(String(iso));
+    return m ? m[1] : String(iso);
+  }
+
+  function fmtDateOnly(iso) {
+    if (!iso) return '—';
+    var m = /^(\d{4}-\d{2}-\d{2})/.exec(String(iso));
+    return m ? m[1] : String(iso);
+  }
+
+  function fmtDateTime(iso) {
+    if (!iso) return '—';
+    return String(iso).replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
+  }
+
+  function fmtRelative(epochSec, isoStr) {
+    var ep = Number(epochSec);
+    if (!epochSec || isNaN(ep) || ep <= 0) return fmtDateOnly(isoStr);
+    var diff = Math.floor(Date.now() / 1000) - ep;
+    if (diff < -60) return fmtDateOnly(isoStr);
+    if (diff < 5) return 'just now';
+    if (diff < 60) return diff + 's ago';
+    if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+    if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+    if (diff < 2592000) return Math.floor(diff / 86400) + 'd ago';
+    return fmtDateOnly(isoStr);
+  }
+
+  function shortContentType(ct) {
+    var base = String(ct || '').split(';')[0].trim().toLowerCase();
+    if (!base) return '—';
+    var map = {
+      'application/octet-stream': 'binary',
+      'application/json': 'json',
+      'application/xml': 'xml',
+      'application/pdf': 'pdf',
+      'application/zip': 'zip',
+      'application/javascript': 'js',
+      'text/plain': 'text',
+      'text/html': 'html',
+      'text/css': 'css',
+      'text/csv': 'csv',
+      'text/markdown': 'md',
+      'text/xml': 'xml',
+      'image/svg+xml': 'svg'
+    };
+    if (map[base]) return map[base];
+    if (base.indexOf('image/') === 0) return base.slice(6);
+    if (base.indexOf('text/') === 0) return base.slice(5);
+    return base;
+  }
+
+  function statusClass(status) {
+    if (status >= 400) return 'is-error';
+    if (status >= 300) return 'is-muted';
+    return 'is-ok';
+  }
+
+  function listKey(prefix, name) {
+    return (prefix || '') + name;
+  }
+
+  function armConfirm(btn, confirmLabel, fn) {
+    if (btn.dataset.armed === '1') {
+      btn.dataset.armed = '0';
+      btn.textContent = btn.dataset.label || 'Delete';
+      btn.classList.remove('is-armed');
+      fn();
+      return;
+    }
+    btn.dataset.armed = '1';
+    btn.dataset.label = btn.textContent;
+    btn.textContent = confirmLabel;
+    btn.classList.add('is-armed');
+    announcePolite(confirmLabel + ' — press again within 5 seconds to confirm.');
+    window.setTimeout(function () {
+      if (btn.dataset.armed === '1') {
+        btn.dataset.armed = '0';
+        btn.textContent = btn.dataset.label || 'Delete';
+        btn.classList.remove('is-armed');
+      }
+    }, 5000);
+  }
+
+  // ---------------------------------------------------------------- icons (Lucide v1.31.0, ISC)
+
+  var LUCIDE_SHAPES = {
+    'chevron-down': [['path', { d: 'm6 9 6 6 6-6' }]],
+    'check': [['path', { d: 'M20 6 9 17l-5-5' }]],
+    'arrow-up': [
+      ['path', { d: 'm5 12 7-7 7 7' }],
+      ['path', { d: 'M12 19V5' }]
+    ],
+    'arrow-down': [
+      ['path', { d: 'M12 5v14' }],
+      ['path', { d: 'm19 12-7 7-7-7' }]
+    ],
+    'monitor': [
+      ['rect', { width: '20', height: '14', x: '2', y: '3', rx: '2' }],
+      ['line', { x1: '8', x2: '16', y1: '21', y2: '21' }],
+      ['line', { x1: '12', x2: '12', y1: '17', y2: '21' }]
+    ],
+    'sun': [
+      ['circle', { cx: '12', cy: '12', r: '4' }],
+      ['path', { d: 'M12 2v2' }],
+      ['path', { d: 'M12 20v2' }],
+      ['path', { d: 'm4.93 4.93 1.41 1.41' }],
+      ['path', { d: 'm17.66 17.66 1.41 1.41' }],
+      ['path', { d: 'M2 12h2' }],
+      ['path', { d: 'M20 12h2' }],
+      ['path', { d: 'm6.34 17.66-1.41 1.41' }],
+      ['path', { d: 'm19.07 4.93-1.41 1.41' }]
+    ],
+    'moon': [
+      ['path', { d: 'M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401' }]
+    ],
+    'panel-left': [
+      ['rect', { width: '18', height: '18', x: '3', y: '3', rx: '2' }],
+      ['path', { d: 'M9 3v18' }]
+    ],
+    'panel-right': [
+      ['rect', { width: '18', height: '18', x: '3', y: '3', rx: '2' }],
+      ['path', { d: 'M15 3v18' }]
+    ],
+    'folder': [
+      ['path', { d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' }]
+    ],
+    'file': [
+      ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
+      ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }]
+    ],
+    'file-text': [
+      ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
+      ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+      ['path', { d: 'M10 9H8' }],
+      ['path', { d: 'M16 13H8' }],
+      ['path', { d: 'M16 17H8' }]
+    ],
+    'file-code': [
+      ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
+      ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+      ['path', { d: 'm10 13-2 2 2 2' }],
+      ['path', { d: 'm14 13 2 2-2 2' }]
+    ],
+    'file-spreadsheet': [
+      ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
+      ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+      ['path', { d: 'M8 13h2' }],
+      ['path', { d: 'M14 13h2' }],
+      ['path', { d: 'M8 17h2' }],
+      ['path', { d: 'M14 17h2' }]
+    ],
+    'image': [
+      ['rect', { width: '18', height: '18', x: '3', y: '3', rx: '2', ry: '2' }],
+      ['circle', { cx: '9', cy: '9', r: '2' }],
+      ['path', { d: 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21' }]
+    ],
+    'film': [
+      ['rect', { width: '18', height: '18', x: '3', y: '3', rx: '2' }],
+      ['path', { d: 'M7 3v18' }],
+      ['path', { d: 'M3 7.5h4' }],
+      ['path', { d: 'M3 12h18' }],
+      ['path', { d: 'M3 16.5h4' }],
+      ['path', { d: 'M17 3v18' }],
+      ['path', { d: 'M17 7.5h4' }],
+      ['path', { d: 'M17 16.5h4' }]
+    ],
+    'music': [
+      ['path', { d: 'M9 18V5l12-2v13' }],
+      ['circle', { cx: '6', cy: '18', r: '3' }],
+      ['circle', { cx: '18', cy: '16', r: '3' }]
+    ],
+    'archive': [
+      ['rect', { width: '20', height: '5', x: '2', y: '3', rx: '1' }],
+      ['path', { d: 'M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8' }],
+      ['path', { d: 'M10 12h4' }]
+    ],
+    'presentation': [
+      ['path', { d: 'M2 3h20' }],
+      ['path', { d: 'M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3' }],
+      ['path', { d: 'm7 21 5-5 5 5' }]
+    ]
+  };
+
+  var FILE_ICON_BY_EXT = {
+    png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', svg: 'image', bmp: 'image', ico: 'image', avif: 'image', tif: 'image', tiff: 'image', heic: 'image',
+    mp4: 'film', mov: 'film', webm: 'film', mkv: 'film', avi: 'film', m4v: 'film', mpeg: 'film', mpg: 'film', ogv: 'film',
+    mp3: 'music', wav: 'music', flac: 'music', ogg: 'music', m4a: 'music', aac: 'music', opus: 'music', aiff: 'music',
+    zip: 'archive', tar: 'archive', gz: 'archive', tgz: 'archive', bz2: 'archive', xz: 'archive', '7z': 'archive', rar: 'archive', zst: 'archive',
+    csv: 'file-spreadsheet', tsv: 'file-spreadsheet', xls: 'file-spreadsheet', xlsx: 'file-spreadsheet', ods: 'file-spreadsheet',
+    ppt: 'presentation', pptx: 'presentation', odp: 'presentation', key: 'presentation',
+    js: 'file-code', mjs: 'file-code', cjs: 'file-code', ts: 'file-code', tsx: 'file-code', jsx: 'file-code', json: 'file-code', xml: 'file-code', yaml: 'file-code', yml: 'file-code', toml: 'file-code', html: 'file-code', htm: 'file-code', css: 'file-code', scss: 'file-code', sh: 'file-code', bash: 'file-code', zsh: 'file-code', py: 'file-code', go: 'file-code', rs: 'file-code', java: 'file-code', c: 'file-code', h: 'file-code', cpp: 'file-code', hpp: 'file-code', rb: 'file-code', php: 'file-code', sql: 'file-code', swift: 'file-code', kt: 'file-code', kts: 'file-code', lua: 'file-code', r: 'file-code', scala: 'file-code', cs: 'file-code', vue: 'file-code', svelte: 'file-code', graphql: 'file-code', ini: 'file-code', cfg: 'file-code', conf: 'file-code', env: 'file-code',
+    txt: 'file-text', md: 'file-text', markdown: 'file-text', log: 'file-text', rst: 'file-text', pdf: 'file-text', doc: 'file-text', docx: 'file-text', odt: 'file-text', rtf: 'file-text', tex: 'file-text'
+  };
+
+  function lucideIcon(name, size) {
+    var shapes = LUCIDE_SHAPES[name];
+    var wrap = el('span', { class: 'bui-icon', 'aria-hidden': 'true' });
+    if (!shapes || !document.createElementNS) return wrap;
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    var px = String(size || 14);
+    svg.setAttribute('width', px);
+    svg.setAttribute('height', px);
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    shapes.forEach(function (entry) {
+      var node = document.createElementNS(ns, entry[0]);
+      var attrs = entry[1];
+      Object.keys(attrs).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+      svg.appendChild(node);
+    });
+    wrap.appendChild(svg);
+    return wrap;
+  }
+
+  // ---------------------------------------------------------------- custom dropdown menus (replaces native OS <select>)
+
+  var openSelectMenu = null;
+  var customSelectRegistry = [];
+
+  function closeOpenSelectMenu(restoreFocus) {
+    if (!openSelectMenu) return;
+    var inst = openSelectMenu;
+    openSelectMenu = null;
+    if (inst.menu.parentNode) inst.menu.parentNode.removeChild(inst.menu);
+    inst.trigger.setAttribute('aria-expanded', 'false');
+    inst.trigger.removeAttribute('aria-activedescendant');
+    inst.activeIndex = -1;
+    if (restoreFocus) inst.trigger.focus();
+  }
+
+  function themeIconFor(value) {
+    if (value === 'light') return 'sun';
+    if (value === 'dark') return 'moon';
+    return 'monitor';
+  }
+
+  function enhanceSelect(sel) {
+    if (!sel || sel.dataset.buiEnhanced === '1') return;
+    sel.dataset.buiEnhanced = '1';
+    var wrap = sel.parentNode;
+    if (wrap && wrap.classList && wrap.classList.contains('select-wrap')) {
+      wrap.classList.add('is-custom');
+    }
+    var menuId = 'bui-menu-' + (sel.id || String(customSelectRegistry.length));
+    var isCompact = sel.classList.contains('input-compact');
+    var isInline = sel.classList.contains('select-inline');
+    var isTheme = sel.id === 'theme-select';
+
+    var trigCls = 'bui-select-trigger' + (isCompact ? ' is-compact' : '') + (isInline ? ' is-inline' : '');
+    var trigger = el('button', {
+      type: 'button',
+      id: (sel.id ? 'bui-trig-' + sel.id : ''),
+      class: trigCls,
+      role: 'combobox',
+      'aria-haspopup': 'listbox',
+      'aria-expanded': 'false',
+      'aria-controls': menuId
+    });
+    if (sel.getAttribute('aria-label')) {
+      trigger.setAttribute('aria-label', sel.getAttribute('aria-label'));
+    } else if (sel.id) {
+      var lbl = document.querySelector('label[for="' + sel.id + '"]');
+      if (lbl) {
+        if (!lbl.id) lbl.id = 'lbl-' + sel.id;
+        lbl.setAttribute('for', trigger.id);
+        trigger.setAttribute('aria-labelledby', lbl.id);
+      }
+    }
+
+    var lead = el('span', { class: 'bui-select-lead' });
+    var leadIconSlot = el('span', { class: 'bui-icon', 'aria-hidden': 'true' });
+    var valueText = el('span', { class: 'bui-select-value' });
+    if (isTheme) lead.appendChild(leadIconSlot);
+    lead.appendChild(valueText);
+
+    var chevron = el('span', { class: 'bui-select-chevron', 'aria-hidden': 'true' });
+    chevron.appendChild(lucideIcon('chevron-down', 14));
+    trigger.appendChild(lead);
+    trigger.appendChild(chevron);
+
+    var menu = el('div', { class: 'bui-select-menu', id: menuId, role: 'listbox', tabindex: '-1' });
+    if (sel.getAttribute('aria-label')) menu.setAttribute('aria-label', sel.getAttribute('aria-label'));
+
+    sel.classList.add('bui-select-native');
+    sel.setAttribute('tabindex', '-1');
+    sel.setAttribute('aria-hidden', 'true');
+    sel.parentNode.insertBefore(trigger, sel.nextSibling);
+
+    var inst = { sel: sel, trigger: trigger, menu: menu, activeIndex: -1, optionEls: [] };
+    customSelectRegistry.push(inst);
+
+    function syncTrigger() {
+      var opt = sel.options[sel.selectedIndex] || sel.options[0];
+      valueText.textContent = opt ? opt.textContent : '—';
+      trigger.disabled = !!sel.disabled;
+      if (isTheme) {
+        clear(leadIconSlot);
+        leadIconSlot.appendChild(lucideIcon(themeIconFor(opt ? opt.value : 'system'), 14));
+      }
+    }
+
+    function setActive(idx) {
+      if (!inst.optionEls.length) { inst.activeIndex = -1; return; }
+      var n = inst.optionEls.length;
+      if (idx < 0) idx = n - 1;
+      if (idx >= n) idx = 0;
+      inst.activeIndex = idx;
+      for (var i = 0; i < n; i++) {
+        inst.optionEls[i].classList.toggle('is-active', i === idx);
+      }
+      var activeEl = inst.optionEls[idx];
+      trigger.setAttribute('aria-activedescendant', activeEl.id);
+      if (activeEl.scrollIntoView) activeEl.scrollIntoView({ block: 'nearest' });
+    }
+
+    function selectIndex(idx) {
+      var opt = sel.options[idx];
+      if (!opt || opt.disabled) return;
+      var changed = sel.value !== opt.value;
+      sel.selectedIndex = idx;
+      syncTrigger();
+      closeOpenSelectMenu(true);
+      if (changed) {
+        var ev = new Event('change', { bubbles: true });
+        sel.dispatchEvent(ev);
+      }
+    }
+
+    function buildMenu() {
+      clear(menu);
+      inst.optionEls = [];
+      if (!sel.options.length) {
+        menu.appendChild(el('div', { class: 'bui-select-empty', text: 'No options' }));
+        return;
+      }
+      for (var i = 0; i < sel.options.length; i++) {
+        (function (idx, opt) {
+          var isSelected = idx === sel.selectedIndex;
+          var optEl = el('div', {
+            class: 'bui-select-option',
+            id: menuId + '-opt-' + idx,
+            role: 'option',
+            'aria-selected': isSelected ? 'true' : 'false',
+            'aria-disabled': opt.disabled ? 'true' : 'false'
+          });
+          var optLead = el('span', { class: 'bui-select-opt-lead' });
+          if (isTheme) optLead.appendChild(lucideIcon(themeIconFor(opt.value), 14));
+          optLead.appendChild(el('span', { class: 'bui-select-opt-label', text: opt.textContent }));
+          var chk = el('span', { class: 'bui-select-check', 'aria-hidden': 'true' });
+          chk.appendChild(lucideIcon('check', 14));
+          optEl.appendChild(optLead);
+          optEl.appendChild(chk);
+          optEl.addEventListener('pointerenter', function () {
+            if (!opt.disabled) setActive(idx);
+          });
+          optEl.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            selectIndex(idx);
+          });
+          menu.appendChild(optEl);
+          inst.optionEls.push(optEl);
+        })(i, sel.options[i]);
+      }
+    }
+
+    function positionMenu() {
+      var rect = trigger.getBoundingClientRect();
+      var vw = window.innerWidth;
+      var vh = window.innerHeight;
+      var minW = Math.max(rect.width, isTheme ? 148 : 168);
+      menu.style.minWidth = Math.round(minW) + 'px';
+      menu.style.left = '0px';
+      menu.style.top = '0px';
+      var mRect = menu.getBoundingClientRect();
+      var spaceBelow = vh - rect.bottom - 8;
+      var spaceAbove = rect.top - 8;
+      var openUp = spaceBelow < Math.min(mRect.height, 220) && spaceAbove > spaceBelow;
+      var top = openUp ? Math.max(8, rect.top - mRect.height - 6) : Math.min(vh - mRect.height - 8, rect.bottom + 6);
+      var left = rect.left;
+      if (left + mRect.width > vw - 8) left = Math.max(8, vw - mRect.width - 8);
+      if (isInline && rect.right - mRect.width >= 8 && rect.left + mRect.width > vw - 8) {
+        left = rect.right - mRect.width;
+      }
+      menu.style.top = Math.round(top) + 'px';
+      menu.style.left = Math.round(left) + 'px';
+    }
+
+    function openMenu() {
+      if (sel.disabled) return;
+      if (openSelectMenu === inst) { closeOpenSelectMenu(true); return; }
+      closeOpenSelectMenu(false);
+      buildMenu();
+      document.body.appendChild(menu);
+      positionMenu();
+      openSelectMenu = inst;
+      trigger.setAttribute('aria-expanded', 'true');
+      setActive(sel.selectedIndex >= 0 ? sel.selectedIndex : 0);
+    }
+
+    trigger.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      openMenu();
+    });
+    trigger.addEventListener('keydown', function (ev) {
+      if (openSelectMenu === inst) {
+        if (ev.key === 'ArrowDown') { ev.preventDefault(); setActive(inst.activeIndex + 1); }
+        else if (ev.key === 'ArrowUp') { ev.preventDefault(); setActive(inst.activeIndex - 1); }
+        else if (ev.key === 'Home') { ev.preventDefault(); setActive(0); }
+        else if (ev.key === 'End') { ev.preventDefault(); setActive(inst.optionEls.length - 1); }
+        else if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); if (inst.activeIndex >= 0) selectIndex(inst.activeIndex); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeOpenSelectMenu(true); }
+        else if (ev.key === 'Tab') { closeOpenSelectMenu(false); }
+      } else {
+        if (ev.key === 'Enter' || ev.key === ' ' || ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          openMenu();
+        }
+      }
+    });
+
+    sel.addEventListener('change', syncTrigger);
+    var protoDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    if (protoDesc && protoDesc.set && protoDesc.get) {
+      Object.defineProperty(sel, 'value', {
+        configurable: true,
+        get: function () { return protoDesc.get.call(sel); },
+        set: function (v) { protoDesc.set.call(sel, v); syncTrigger(); }
+      });
+    }
+    if (window.MutationObserver) {
+      var obs = new MutationObserver(function () {
+        syncTrigger();
+        if (openSelectMenu === inst) { buildMenu(); positionMenu(); }
+      });
+      obs.observe(sel, { childList: true, attributes: true, attributeFilter: ['disabled'] });
+    }
+    syncTrigger();
+  }
+
+  function initCustomSelects() {
+    var sels = document.querySelectorAll('select');
+    for (var i = 0; i < sels.length; i++) enhanceSelect(sels[i]);
+    document.addEventListener('click', function (ev) {
+      if (!openSelectMenu) return;
+      if (openSelectMenu.menu.contains(ev.target) || openSelectMenu.trigger.contains(ev.target)) return;
+      closeOpenSelectMenu(false);
+    });
+    window.addEventListener('resize', function () { closeOpenSelectMenu(false); });
+    window.addEventListener('scroll', function (ev) {
+      if (!openSelectMenu) return;
+      if (openSelectMenu.menu.contains(ev.target)) return;
+      closeOpenSelectMenu(false);
+    }, true);
+  }
+
+  // ---------------------------------------------------------------- theme
+
+  function readStoredTheme() {
+    var v = storeGet(THEME_KEY);
+    return (v === 'light' || v === 'dark' || v === 'system') ? v : 'system';
+  }
+
+  function applyTheme(choice, persist) {
+    if (choice !== 'light' && choice !== 'dark') choice = 'system';
+    state.theme = choice;
+    if (choice === 'system') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', choice);
+    var sel = $('theme-select');
+    if (sel && sel.value !== choice) sel.value = choice;
+    if (persist) {
+      if (choice === 'system') storeDel(THEME_KEY);
+      else storeSet(THEME_KEY, choice);
+    }
+  }
+
+  function initTheme() {
+    var sel = $('theme-select');
+    if (sel) {
+      sel.value = readStoredTheme();
+      sel.addEventListener('change', function () {
+        applyTheme(sel.value, true);
+      });
+    }
+    applyTheme(readStoredTheme(), false);
+  }
+
+  // ---------------------------------------------------------------- workbench panes (collapse + resize)
+
+  function setPaneToggleIcon(id, iconName) {
+    var slot = $(id);
+    if (!slot || slot.getAttribute('data-icon') === iconName) return;
+    clear(slot);
+    slot.appendChild(lucideIcon(iconName, 15));
+    slot.setAttribute('data-icon', iconName);
+  }
+
+  function updatePaneAria() {
+    var sbBtn = $('sidebar-toggle');
+    var insBtn = $('inspector-toggle');
+    var sbOpen;
+    var insOpen;
+    if (isDesktop()) {
+      sbOpen = !state.sidebarCollapsed;
+      insOpen = !state.inspectorCollapsed;
+      show('drawer-backdrop', false);
+    } else {
+      sbOpen = document.body.classList.contains('sidebar-mobile-open');
+      insOpen = document.body.classList.contains('inspector-mobile-open');
+      show('drawer-backdrop', sbOpen || insOpen);
+    }
+    if (sbBtn) sbBtn.setAttribute('aria-expanded', sbOpen ? 'true' : 'false');
+    if (insBtn) insBtn.setAttribute('aria-expanded', insOpen ? 'true' : 'false');
+    setPaneToggleIcon('sidebar-toggle-icon', sbOpen ? 'panel-left' : 'panel-right');
+    setPaneToggleIcon('inspector-toggle-icon', insOpen ? 'panel-right' : 'panel-left');
+  }
+
+  function applyPaneWidths() {
+    document.documentElement.style.setProperty('--sidebar-w', state.sidebarW + 'px');
+    document.documentElement.style.setProperty('--inspector-w', state.inspectorW + 'px');
+    var sr = $('sidebar-resizer');
+    if (sr) sr.setAttribute('aria-valuenow', String(state.sidebarW));
+    var ir = $('inspector-resizer');
+    if (ir) ir.setAttribute('aria-valuenow', String(state.inspectorW));
+  }
+
+  function setSidebarCollapsed(collapsed) {
+    state.sidebarCollapsed = !!collapsed;
+    document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
+    storeSet(SIDEBAR_COLLAPSED_KEY, state.sidebarCollapsed ? '1' : '0');
+    updatePaneAria();
+  }
+
+  function setInspectorCollapsed(collapsed) {
+    state.inspectorCollapsed = !!collapsed;
+    document.body.classList.toggle('inspector-collapsed', state.inspectorCollapsed);
+    storeSet(INSPECTOR_COLLAPSED_KEY, state.inspectorCollapsed ? '1' : '0');
+    updatePaneAria();
+  }
+
+  function closeMobileDrawers(restoreFocus) {
+    var hadSb = document.body.classList.contains('sidebar-mobile-open');
+    var hadIns = document.body.classList.contains('inspector-mobile-open');
+    document.body.classList.remove('sidebar-mobile-open');
+    document.body.classList.remove('inspector-mobile-open');
+    updatePaneAria();
+    if (restoreFocus) {
+      if (hadIns && $('inspector-toggle')) $('inspector-toggle').focus();
+      else if (hadSb && $('sidebar-toggle')) $('sidebar-toggle').focus();
+    }
+  }
+
+  function openInspectorPane() {
+    if (isDesktop()) {
+      setInspectorCollapsed(false);
+    } else {
+      document.body.classList.remove('sidebar-mobile-open');
+      document.body.classList.add('inspector-mobile-open');
+      updatePaneAria();
+    }
+  }
+
+  function closeInspectorPane(restoreFocus) {
+    if (isDesktop()) {
+      setInspectorCollapsed(true);
+      if (restoreFocus && $('inspector-toggle')) $('inspector-toggle').focus();
+    } else {
+      closeMobileDrawers(restoreFocus);
+    }
+  }
+
+  function wireResizer(handleId, side) {
+    var handle = $(handleId);
+    if (!handle) return;
+    var min = side === 'left' ? SIDEBAR_MIN : INSPECTOR_MIN;
+    var max = side === 'left' ? SIDEBAR_MAX : INSPECTOR_MAX;
+    var key = side === 'left' ? SIDEBAR_W_KEY : INSPECTOR_W_KEY;
+
+    function setWidth(px) {
+      var clamped = clamp(Math.round(px), min, max);
+      if (side === 'left') state.sidebarW = clamped;
+      else state.inspectorW = clamped;
+      applyPaneWidths();
+      storeSet(key, clamped);
+    }
+
+    handle.addEventListener('pointerdown', function (ev) {
+      if (!isDesktop()) return;
+      ev.preventDefault();
+      var startX = ev.clientX;
+      var startW = side === 'left' ? state.sidebarW : state.inspectorW;
+      document.body.classList.add('is-resizing');
+      handle.classList.add('is-active');
+      if (handle.setPointerCapture) {
+        try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+      }
+      function onMove(mv) {
+        var dx = mv.clientX - startX;
+        var next = side === 'left' ? (startW + dx) : (startW - dx);
+        setWidth(next);
+      }
+      function onUp() {
+        document.body.classList.remove('is-resizing');
+        handle.classList.remove('is-active');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      }
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+
+    handle.addEventListener('keydown', function (ev) {
+      if (!isDesktop()) return;
+      var step = ev.shiftKey ? 48 : 16;
+      var cur = side === 'left' ? state.sidebarW : state.inspectorW;
+      if (ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        setWidth(side === 'left' ? cur + step : cur - step);
+      } else if (ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        setWidth(side === 'left' ? cur - step : cur + step);
+      } else if (ev.key === 'Home') {
+        ev.preventDefault();
+        setWidth(min);
+      } else if (ev.key === 'End') {
+        ev.preventDefault();
+        setWidth(max);
+      }
+    });
+  }
+
+  function initWorkbench() {
+    var sw = parseInt(storeGet(SIDEBAR_W_KEY) || '', 10);
+    var iw = parseInt(storeGet(INSPECTOR_W_KEY) || '', 10);
+    state.sidebarW = isNaN(sw) ? SIDEBAR_DEFAULT : clamp(sw, SIDEBAR_MIN, SIDEBAR_MAX);
+    state.inspectorW = isNaN(iw) ? INSPECTOR_DEFAULT : clamp(iw, INSPECTOR_MIN, INSPECTOR_MAX);
+    state.sidebarCollapsed = storeGet(SIDEBAR_COLLAPSED_KEY) === '1';
+    state.inspectorCollapsed = storeGet(INSPECTOR_COLLAPSED_KEY) === '1';
+    applyPaneWidths();
+    document.body.classList.toggle('sidebar-collapsed', state.sidebarCollapsed);
+    document.body.classList.toggle('inspector-collapsed', state.inspectorCollapsed);
+    updatePaneAria();
+
+    $('sidebar-toggle').addEventListener('click', function () {
+      if (isDesktop()) {
+        setSidebarCollapsed(!state.sidebarCollapsed);
+      } else {
+        var open = !document.body.classList.contains('sidebar-mobile-open');
+        document.body.classList.remove('inspector-mobile-open');
+        document.body.classList.toggle('sidebar-mobile-open', open);
+        updatePaneAria();
+        if (open && $('sidebar-close')) $('sidebar-close').focus();
+      }
+    });
+    $('inspector-toggle').addEventListener('click', function () {
+      if (isDesktop()) {
+        setInspectorCollapsed(!state.inspectorCollapsed);
+      } else {
+        var open = !document.body.classList.contains('inspector-mobile-open');
+        document.body.classList.remove('sidebar-mobile-open');
+        document.body.classList.toggle('inspector-mobile-open', open);
+        updatePaneAria();
+        if (open && $('inspector-close')) $('inspector-close').focus();
+      }
+    });
+    $('sidebar-close').addEventListener('click', function () { closeMobileDrawers(true); });
+    $('inspector-close').addEventListener('click', function () { closeInspectorPane(true); });
+    $('drawer-backdrop').addEventListener('click', function () { closeMobileDrawers(true); });
+
+    wireResizer('sidebar-resizer', 'left');
+    wireResizer('inspector-resizer', 'right');
+
+    window.addEventListener('resize', updatePaneAria);
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape') return;
+      if (!isDesktop() && (document.body.classList.contains('sidebar-mobile-open') || document.body.classList.contains('inspector-mobile-open'))) {
+        ev.preventDefault();
+        closeMobileDrawers(true);
+        return;
+      }
+      var cbForm = $('create-bucket-form');
+      if (cbForm && !cbForm.hidden) {
+        ev.preventDefault();
+        setCreateBucketFormOpen(false, true);
+        return;
+      }
+      var upDrawer = $('upload-drawer');
+      if (upDrawer && !upDrawer.hidden) {
+        ev.preventDefault();
+        setUploadDrawerOpen(false, true);
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- routing (path + query params)
+
+  function decodePathSegment(value) {
+    try { return decodeURIComponent(String(value || '')); } catch (e) { return String(value || ''); }
+  }
+
+  function chooseOption(value, allowed, fallback) {
+    return allowed.indexOf(value) >= 0 ? value : fallback;
+  }
+
+  function choosePageSize(raw, allowed, fallback) {
+    var n = parseInt(raw, 10);
+    return allowed.indexOf(n) >= 0 ? n : fallback;
+  }
+
+  function splitSort(value, fields, defaults, fallbackField) {
+    var parts = String(value || '').split('-');
+    var dir = parts.pop();
+    var field = parts.join('-');
+    if (fields.indexOf(field) < 0) field = fallbackField;
+    if (dir !== 'asc' && dir !== 'desc') dir = defaults[field];
+    return { field: field, dir: dir };
+  }
+
+  function setSortDirButton(id, dir) {
+    var btn = $(id);
+    if (!btn) return;
+    var asc = dir === 'asc';
+    btn.setAttribute('data-sort-dir', asc ? 'asc' : 'desc');
+    btn.setAttribute('aria-label', 'Sort direction: ' + (asc ? 'ascending' : 'descending') + ' — click to sort ' + (asc ? 'descending' : 'ascending'));
+    btn.setAttribute('title', (asc ? 'Ascending' : 'Descending') + ' — click to flip');
+    var icon = btn.querySelector('[data-icon]');
+    if (icon) {
+      clear(icon);
+      icon.appendChild(lucideIcon(asc ? 'arrow-up' : 'arrow-down', 15));
+    }
+  }
+
+  function syncSortControls() {
+    var obj = splitSort(state.objectSort, OBJECT_SORT_FIELDS, OBJECT_SORT_DEFAULT_DIR, 'modified');
+    var bkt = splitSort(state.bucketSort, BUCKET_SORT_FIELDS, BUCKET_SORT_DEFAULT_DIR, 'name');
+    setControlValue('object-sort', obj.field);
+    setSortDirButton('object-sort-dir', obj.dir);
+    setControlValue('bucket-sort', bkt.field);
+    setSortDirButton('bucket-sort-dir', bkt.dir);
+  }
+
+  function parseAppRoute() {
+    var path = window.location.pathname || '/';
+    var params = new URLSearchParams(window.location.search || '');
+    var segs = path.split('/').filter(function (s) { return s.length > 0; });
+    var tab = 'browse';
+    var bucket = null;
+    // Legacy hash routes (`/#logs`, `/#browse?…`) still resolve and are rewritten to real paths.
+    var legacy = (window.location.hash || '').replace(/^#/, '');
+    if ((path === '/' || path === '/index.html') && TABS.indexOf(legacy) >= 0) {
+      tab = legacy;
+    } else if (segs.length > 0 && TABS.indexOf(segs[0]) >= 0) {
+      tab = segs[0];
+      if (segs.length > 1 && (tab === 'browse' || tab === 'settings')) bucket = decodePathSegment(segs[1]);
+    }
+    var isLogs = tab === 'logs';
+    var pageRaw = parseInt(params.get('page') || '', 10);
+    var page = pageRaw >= 1 ? pageRaw : 1;
+    var logBucket = isLogs ? (params.get('bucket') || '') : '';
+    var logFilter = 'all';
+    if (isLogs) {
+      var rawFilter = params.get('filter') || '';
+      if (rawFilter) logFilter = chooseOption(rawFilter, LOG_FILTERS, 'all');
+      else logFilter = logBucket ? 'bucket' : 'all';
+    }
+    return {
+      tab: tab,
+      bucket: (tab === 'browse' || tab === 'settings') ? (bucket || '') : '',
+      prefix: tab === 'browse' ? (params.get('prefix') || '') : '',
+      flat: tab === 'browse' && (params.get('flat') === '1' || params.get('flat') === 'true'),
+      q: tab === 'browse' ? (params.get('q') || '') : '',
+      sort: tab === 'browse' ? chooseOption(params.get('sort') || '', OBJECT_SORTS, 'modified-desc') : 'modified-desc',
+      page: tab === 'logs' ? 1 : page,
+      size: tab === 'logs' ? OBJECT_PAGE_SIZE_DEFAULT : choosePageSize(params.get('size'), OBJECT_PAGE_SIZES, OBJECT_PAGE_SIZE_DEFAULT),
+      object: tab === 'browse' ? (params.get('object') || '') : '',
+      bucketQ: tab === 'browse' ? (params.get('bucketQ') || '') : '',
+      bucketSort: tab === 'browse' ? chooseOption(params.get('bucketSort') || 'name-asc', BUCKET_SORTS, 'name-asc') : 'name-asc',
+      logFilter: logFilter,
+      logBucket: logBucket,
+      logPage: isLogs ? page : 1,
+      logSize: isLogs ? choosePageSize(params.get('size'), LOG_PAGE_SIZES, LOG_PAGE_SIZE_DEFAULT) : LOG_PAGE_SIZE_DEFAULT
+    };
+  }
+
+  function applyInitialRoute(route) {
+    state.tab = route.tab;
+    if (route.bucket) state.bucket = route.bucket;
+    if (route.tab === 'browse') {
+      state.prefix = route.prefix;
+      state.flat = route.flat;
+      state.objectSearch = route.q;
+      state.objectSort = route.sort;
+      state.objectPage = route.page;
+      state.objectPageSize = route.size;
+      state.bucketSearch = route.bucketQ;
+      state.bucketSort = route.bucketSort;
+      state.pendingObjectKey = route.object || null;
+      state.pendingObjectBucket = route.bucket || null;
+    }
+    if (route.tab === 'logs') {
+      state.logFilter = route.logFilter;
+      state.logBucketFilter = route.logBucket;
+      state.logPage = route.logPage;
+      state.logPageSize = route.logSize;
+    }
+  }
+
+  function setControlValue(id, value) {
+    var node = $(id);
+    if (node && node.value !== String(value)) node.value = String(value);
+  }
+
+  function syncLogFilterButtons() {
+    var active = state.logFilter || 'all';
+    var btns = document.querySelectorAll('.log-filter-btn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].setAttribute('aria-pressed', btns[i].getAttribute('data-log-filter') === active ? 'true' : 'false');
+    }
+  }
+
+  function syncRouteControls() {
+    setControlValue('object-search', state.objectSearch || '');
+    setControlValue('bucket-search', state.bucketSearch || '');
+    setControlValue('log-page-size', state.logPageSize);
+    setControlValue('objects-page-size', state.objectPageSize);
+    var flat = $('flat-toggle');
+    if (flat) flat.checked = !!state.flat;
+    syncSortControls();
+    syncLogFilterButtons();
+  }
+
+  function currentRouteUrl() {
+    var tab = state.tab || 'browse';
+    var path = '/' + tab;
+    var params = [];
+    function add(key, value) {
+      if (value !== null && value !== undefined && value !== '') params.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(value)));
+    }
+    if (tab === 'browse') {
+      if (state.bucket) path = '/browse/' + encodeURIComponent(state.bucket);
+      if (state.prefix) add('prefix', state.prefix);
+      if (state.flat) add('flat', '1');
+      if (state.objectSearch) add('q', state.objectSearch);
+      if (state.objectSort && state.objectSort !== 'modified-desc') add('sort', state.objectSort);
+      if (state.objectPage > 1) add('page', state.objectPage);
+      if (state.objectPageSize !== OBJECT_PAGE_SIZE_DEFAULT) add('size', state.objectPageSize);
+      if (state.selectedObject && state.selectedObject.bucket === state.bucket && state.inspectorMode === 'object') add('object', state.selectedObject.key);
+      if (state.bucketSearch) add('bucketQ', state.bucketSearch);
+      if (state.bucketSort && state.bucketSort !== 'name-asc') add('bucketSort', state.bucketSort);
+    } else if (tab === 'logs') {
+      if (state.logFilter === 'bucket' && state.logBucketFilter) add('bucket', state.logBucketFilter);
+      else if (state.logFilter && state.logFilter !== 'all') add('filter', state.logFilter);
+      if (state.logPage > 1) add('page', state.logPage);
+      if (state.logPageSize !== LOG_PAGE_SIZE_DEFAULT) add('size', state.logPageSize);
+    } else if (tab === 'settings') {
+      if (state.bucket) path = '/settings/' + encodeURIComponent(state.bucket);
+    }
+    return path + (params.length ? '?' + params.join('&') : '');
+  }
+
+  function syncRoute(mode) {
+    if (!state.routeReady || state.suppressRouteSync) return;
+    var next = currentRouteUrl();
+    var cur = window.location.pathname + window.location.search + window.location.hash;
+    if (next === cur) return;
+    try {
+      if (mode === 'push') window.history.pushState({}, '', next);
+      else window.history.replaceState({}, '', next);
+    } catch (e) { /* history unavailable */ }
+  }
+
+  function resetBucketViewState() {
+    state.prefix = '';
+    state.objectSearch = '';
+    state.selectedObject = null;
+    state.selectedObjectEtag = '';
+    state.objectsLoaded = false;
+    state.objectPage = 1;
+    state.corsDirty = false;
+    state.corsLoadedFor = null;
+    state.presignBucket = state.bucket;
+    if (state.inspectorMode === 'object') resetInspector();
+    hideCorsError();
+    setCorsDirty(false);
+    var cj = $('cors-json');
+    if (cj) cj.value = '';
+    if (state.presign) { show('presign-result', false); state.presign = null; renderSnippets(); }
+  }
+
+  async function onPopState() {
+    var route = parseAppRoute();
+    state.suppressRouteSync = true;
+    state.tab = route.tab;
+    try {
+      if ((route.tab === 'browse' || route.tab === 'settings') && route.bucket && route.bucket !== state.bucket) {
+        state.bucket = route.bucket;
+        resetBucketViewState();
+      }
+      showTabPanels(route.tab);
+      if (route.tab === 'browse') {
+        state.prefix = route.prefix;
+        state.flat = route.flat;
+        state.objectSearch = route.q;
+        state.objectSort = route.sort;
+        state.objectPage = route.page;
+        state.objectPageSize = route.size;
+        state.bucketSearch = route.bucketQ;
+        state.bucketSort = route.bucketSort;
+        if (!route.object && state.inspectorMode === 'object') {
+          state.selectedObject = null;
+          state.selectedObjectEtag = '';
+          resetInspector();
+        }
+        state.pendingObjectKey = route.object || null;
+        state.pendingObjectBucket = route.object ? state.bucket : null;
+        syncRouteControls();
+        renderBuckets();
+        renderBucketSelectors();
+        renderSettings();
+        renderCorsState();
+        await loadObjects();
+        if (state.pendingObjectKey && state.bucket === state.pendingObjectBucket) {
+          var pendingKey = state.pendingObjectKey;
+          state.pendingObjectKey = null;
+          inspectObject(state.bucket, pendingKey);
+        }
+        state.pendingObjectKey = null;
+        if (state.bucket && !state.corsDirty && state.corsLoadedFor !== state.bucket) loadCors();
+      } else if (route.tab === 'logs') {
+        state.logFilter = route.logFilter;
+        state.logBucketFilter = route.logBucket;
+        state.logPage = route.logPage;
+        state.logPageSize = route.logSize;
+        syncRouteControls();
+        renderLogBucketOptions();
+        renderLogRows();
+        pollLogs();
+      } else if (route.tab === 'settings') {
+        if (route.bucket) state.bucket = route.bucket;
+        syncRouteControls();
+        renderBuckets();
+        renderBucketSelectors();
+        renderSettings();
+        renderCorsState();
+        if (state.bucket && !state.corsDirty && state.corsLoadedFor !== state.bucket) loadCors();
+        loadUploads();
+      } else {
+        syncRouteControls();
+        renderBuckets();
+        renderBucketSelectors();
+        renderSettings();
+      }
+    } finally {
+      state.suppressRouteSync = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- tabs
+
+  function showTabPanels(name) {
+    TABS.forEach(function (t) {
+      var tab = $('tab-' + t);
+      var panel = $('panel-' + t);
+      var on = t === name;
+      if (tab) {
+        tab.setAttribute('aria-selected', on ? 'true' : 'false');
+        tab.setAttribute('tabindex', on ? '0' : '-1');
+      }
+      if (panel) panel.hidden = !on;
+    });
+  }
+
+  function activateTab(name, focusTab, opts) {
+    if (TABS.indexOf(name) < 0) name = 'browse';
+    var silent = !!(opts && opts.silent);
+    state.tab = name;
+    showTabPanels(name);
+    if (focusTab && $('tab-' + name)) $('tab-' + name).focus();
+    if (!isDesktop() && document.body.classList.contains('sidebar-mobile-open')) {
+      closeMobileDrawers(false);
+    }
+    if (!silent) syncRoute('push');
+    if (name === 'settings') {
+      renderSettings();
+      if (state.bucket && state.corsLoadedFor !== state.bucket && !state.corsDirty) loadCors();
+      loadUploads();
+    }
+    if (name === 'logs' && !silent) pollLogs();
+  }
+
+  function initTabs() {
+    var list = $('tabs');
+    var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
+    tabs.forEach(function (tab, idx) {
+      var name = tab.getAttribute('data-tab');
+      tab.addEventListener('click', function () { activateTab(name, false); });
+      tab.addEventListener('keydown', function (ev) {
+        var next = -1;
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === 'Home') next = 0;
+        else if (ev.key === 'End') next = tabs.length - 1;
+        if (next >= 0) {
+          ev.preventDefault();
+          activateTab(tabs[next].getAttribute('data-tab'), true);
+        }
+      });
+    });
+    var brand = document.querySelector('a.wordmark');
+    if (brand) {
+      brand.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        activateTab('browse', false);
+      });
+    }
+    var initial = TABS.indexOf(state.tab) >= 0 ? state.tab : 'browse';
+    activateTab(initial, false, { silent: true });
+  }
+
+  // ---------------------------------------------------------------- header & state
+
+  function clientEndpoint(info) {
+    return info.endpoint || ('http://127.0.0.1:' + (info.apiPort || 9000));
+  }
+
+  function renderHeader() {
+    var info = state.info;
+    if (!info) return;
+    var ep = clientEndpoint(info);
+    setText('wb-meta-text', ':' + info.apiPort + ' · ' + info.profile + ' · ' + info.region);
+    setText('sidebar-endpoint', ep);
+    var sep = $('sidebar-endpoint');
+    if (sep) sep.setAttribute('title', ep);
+    setText('sidebar-stats', info.bucketCount + (info.bucketCount === 1 ? ' bucket' : ' buckets') + ' · ' + info.objectCount + (info.objectCount === 1 ? ' object' : ' objects') + ' · ' + fmtBytes(info.objectBytes));
+    setText('sidebar-version', 'v' + info.version + ' · blood ' + info.blood);
+    var dot = $('wb-status-dot');
+    if (dot) dot.classList.remove('offline');
+    document.title = 'bloodfs ' + info.version + ' — local S3/R2 console';
+  }
+
+  async function refreshState(silent) {
+    try {
+      var info = await api('/api/state');
+      state.info = info;
+      renderHeader();
+      renderKeys();
+      renderSettings();
+      } catch (e) {
+      var dot = $('wb-status-dot');
+      if (dot) dot.classList.add('offline');
+      if (!silent) toast('Could not refresh server state: ' + e.message, 'error');
+    }
+  }
+
+  // ---------------------------------------------------------------- buckets
+
+  function setCreateBucketFormOpen(open, restoreFocus) {
+    var form = $('create-bucket-form');
+    var toggle = $('toggle-create-bucket');
+    if (!form || !toggle) return;
+    form.hidden = !open;
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      $('new-bucket-error').hidden = true;
+      setText('new-bucket-error', '');
+      $('new-bucket-name').focus();
+    } else if (restoreFocus) {
+      toggle.focus();
+    }
+  }
+
+  function filteredSortedBuckets() {
+    var q = (state.bucketSearch || '').trim().toLowerCase();
+    var items = state.buckets.filter(function (b) {
+      if (!q) return true;
+      return String(b.name || '').toLowerCase().indexOf(q) >= 0;
+    });
+    var parts = splitSort(state.bucketSort, BUCKET_SORT_FIELDS, BUCKET_SORT_DEFAULT_DIR, 'name');
+    items.sort(function (a, b) {
+      var na = String(a.name || ''), nb = String(b.name || '');
+      var cmp = 0;
+      if (parts.field === 'created') cmp = (Number(a.createdEpoch) || 0) - (Number(b.createdEpoch) || 0);
+      else if (parts.field === 'objects') cmp = (Number(a.objects) || 0) - (Number(b.objects) || 0);
+      else if (parts.field === 'size') cmp = (Number(a.size) || 0) - (Number(b.size) || 0);
+      else cmp = na.localeCompare(nb);
+      if (parts.dir === 'desc') cmp = -cmp;
+      return cmp || na.localeCompare(nb);
+    });
+    return items;
+  }
+
+  async function refreshBuckets() {
+    var data;
+    try {
+      data = await api('/api/buckets');
+    } catch (e) {
+      toast('Could not load buckets: ' + e.message, 'error');
+      return;
+    }
+    state.buckets = (data && data.buckets) || [];
+    var exists = state.bucket && state.buckets.some(function (b) { return b.name === state.bucket; });
+    if (!exists) {
+      state.bucket = state.buckets.length ? state.buckets[0].name : null;
+      state.prefix = '';
+      state.selectedObject = null;
+      state.selectedObjectEtag = '';
+      state.objectsLoaded = false;
+      state.objectPage = 1;
+      state.pendingObjectKey = null;
+      state.pendingObjectBucket = null;
+      state.corsDirty = false;
+      state.corsLoadedFor = null;
+      if (state.inspectorMode === 'object') resetInspector();
+    }
+    renderBuckets();
+    renderBucketSelectors();
+    renderLogBucketOptions();
+    renderSettings();
+    await loadObjects();
+    await loadUploads();
+    if (state.bucket) {
+      if (!state.corsDirty) await loadCors();
+    } else {
+      state.corsLoadedFor = null;
+      state.corsDirty = false;
+      renderCorsState();
+    }
+    syncRoute('replace');
+    refreshState(true);
+  }
+
+  var BUCKET_ROW_H = 34;
+  var BUCKET_OVERSCAN = 6;
+  var bucketVirtual = { items: [], bound: false, spacer: null, lastRange: '' };
+
+  function paintVirtualBuckets(force) {
+    var list = $('bucket-list');
+    if (!list || !bucketVirtual.spacer) return;
+    var items = bucketVirtual.items;
+    var totalH = items.length * BUCKET_ROW_H;
+    bucketVirtual.spacer.style.height = totalH + 'px';
+    var viewH = list.clientHeight || 360;
+    var scrollTop = list.scrollTop || 0;
+    var start = Math.max(0, Math.floor(scrollTop / BUCKET_ROW_H) - BUCKET_OVERSCAN);
+    var end = Math.min(items.length, Math.ceil((scrollTop + viewH) / BUCKET_ROW_H) + BUCKET_OVERSCAN);
+    var key = start + ':' + end + ':' + (state.bucket || '') + ':' + items.length;
+    if (!force && bucketVirtual.lastRange === key) return;
+    bucketVirtual.lastRange = key;
+    clear(bucketVirtual.spacer);
+    for (var i = start; i < end; i++) {
+      (function (b, idx) {
+        var btn = el('button', {
+          type: 'button',
+          className: 'bucket-btn',
+          'aria-current': b.name === state.bucket ? 'true' : null,
+          title: b.name + ' · ' + b.objects + ' objects · ' + fmtBytes(b.size) + (b.createdAt ? ' · created ' + fmtDateTime(b.createdAt) : '')
+        },
+          el('span', { className: 'bucket-name', text: b.name }),
+          el('span', { className: 'bucket-meta', text: String(b.objects) })
+        );
+        btn.addEventListener('click', function () { selectBucket(b.name); });
+        var li = el('li', { className: 'bucket-item bucket-v-item' }, btn);
+        li.style.top = (idx * BUCKET_ROW_H) + 'px';
+        li.setAttribute('aria-posinset', String(idx + 1));
+        li.setAttribute('aria-setsize', String(items.length));
+        bucketVirtual.spacer.appendChild(li);
+      })(items[i], i);
+    }
+  }
+
+  function ensureBucketVirtual() {
+    var list = $('bucket-list');
+    if (!list || bucketVirtual.bound) return;
+    bucketVirtual.bound = true;
+    list.classList.add('bucket-list-virtual');
+    clear(list);
+    var spacer = el('div', { className: 'bucket-v-spacer', role: 'presentation' });
+    list.appendChild(spacer);
+    bucketVirtual.spacer = spacer;
+    list.addEventListener('scroll', function () { paintVirtualBuckets(false); }, { passive: true });
+    if (window.ResizeObserver) {
+      var ro = new ResizeObserver(function () { paintVirtualBuckets(true); });
+      ro.observe(list);
+    } else {
+      window.addEventListener('resize', function () { paintVirtualBuckets(true); });
+    }
+  }
+
+  function renderBuckets() {
+    ensureBucketVirtual();
+    var total = state.buckets.length;
+    var items = filteredSortedBuckets();
+    bucketVirtual.items = items;
+    setText('bucket-count', String(total));
+    show('bucket-empty', total === 0);
+    show('bucket-no-match', total > 0 && items.length === 0);
+    show('bucket-list', items.length > 0);
+    paintVirtualBuckets(true);
+  }
+
+  function renderBucketSelectors() {
+    var settingsSel = $('settings-bucket-select');
+    clear(settingsSel);
+    if (state.buckets.length === 0) {
+      settingsSel.appendChild(el('option', { value: '', text: 'No buckets available' }));
+      settingsSel.disabled = true;
+    } else {
+      settingsSel.disabled = false;
+      state.buckets.forEach(function (b) { settingsSel.appendChild(el('option', { value: b.name, text: b.name })); });
+      settingsSel.value = state.bucket || state.buckets[0].name;
+    }
+    var presignSel = $('presign-bucket');
+    var prev = state.presignBucket;
+    clear(presignSel);
+    if (state.buckets.length === 0) {
+      presignSel.appendChild(el('option', { value: '', text: 'No buckets available' }));
+      presignSel.disabled = true;
+      state.presignBucket = null;
+    } else {
+      presignSel.disabled = false;
+      state.buckets.forEach(function (b) { presignSel.appendChild(el('option', { value: b.name, text: b.name })); });
+      if (!prev || !state.buckets.some(function (b) { return b.name === prev; })) {
+        prev = state.bucket && state.buckets.some(function (b) { return b.name === state.bucket; }) ? state.bucket : state.buckets[0].name;
+      }
+      state.presignBucket = prev;
+      presignSel.value = prev;
+    }
+  }
+
+  function selectBucket(name) {
+    if (state.bucket === name) {
+      if (state.tab !== 'browse') activateTab('browse', false);
+      else syncRoute('push');
+      loadObjects();
+      return;
+    }
+    state.bucket = name;
+    state.prefix = '';
+    state.objectSearch = '';
+    var os = $('object-search');
+    if (os) os.value = '';
+    state.selectedObject = null;
+    state.selectedObjectEtag = '';
+    state.objectsLoaded = false;
+    state.objectPage = 1;
+    state.pendingObjectKey = null;
+    state.pendingObjectBucket = null;
+    state.corsDirty = false;
+    state.corsLoadedFor = null;
+    state.presignBucket = name;
+    if (state.inspectorMode === 'object') resetInspector();
+    hideCorsError();
+    setCorsDirty(false);
+    $('cors-json').value = '';
+    renderBuckets();
+    renderBucketSelectors();
+    renderSettings();
+    renderCorsState();
+    if (state.presign) { show('presign-result', false); state.presign = null; renderSnippets(); }
+    if (!isDesktop() && document.body.classList.contains('sidebar-mobile-open')) {
+      closeMobileDrawers(false);
+    }
+    if (state.tab !== 'browse' && state.tab !== 'settings') activateTab('browse', false, { silent: true });
+    syncRoute('push');
+    loadObjects();
+    loadCors();
+    loadUploads();
+  }
+
+  async function createBucket(ev) {
+    ev.preventDefault();
+    var input = $('new-bucket-name');
+    var errEl = $('new-bucket-error');
+    var name = input.value.trim();
+    errEl.hidden = true;
+    setText('new-bucket-error', '');
+    if (!name) {
+      setText('new-bucket-error', 'Enter a bucket name first.');
+      errEl.hidden = false;
+      input.focus();
+      return;
+    }
+    var form = $('create-bucket-form');
+    var btn = form.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    try {
+      await api('/api/buckets?' + qs({ name: name }), { method: 'POST' });
+      input.value = '';
+      setCreateBucketFormOpen(false, false);
+      state.bucket = name;
+      state.prefix = '';
+      state.selectedObject = null;
+      state.objectPage = 1;
+      state.pendingObjectKey = null;
+      state.pendingObjectBucket = null;
+      state.corsLoadedFor = null;
+      state.corsDirty = false;
+      hideCorsError();
+      setCorsDirty(false);
+      $('cors-json').value = '';
+      toast('Bucket "' + name + '" created');
+      await refreshBuckets();
+      syncRoute('replace');
+    } catch (e) {
+      setText('new-bucket-error', e.message);
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---------------------------------------------------------------- objects
+
+  var listingSeq = 0;
+
+  function setUploadDrawerOpen(open, restoreFocus) {
+    var drawer = $('upload-drawer');
+    var btn = $('upload-toggle');
+    if (!drawer || !btn) return;
+    drawer.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    setText('upload-target-prefix', state.prefix || '/');
+    if (open) {
+      var up = $('upload-input');
+      if (up) up.focus();
+    } else if (restoreFocus) {
+      btn.focus();
+    }
+  }
+
+  function setPrefix(prefix) {
+    state.prefix = prefix || '';
+    state.selectedObject = null;
+    state.selectedObjectEtag = '';
+    state.objectPage = 1;
+    setText('upload-target-prefix', state.prefix || '/');
+    syncRoute('push');
+    loadObjects();
+  }
+
+  async function loadObjects() {
+    var bucket = state.bucket;
+    if (!bucket) {
+      state.objects = [];
+      state.prefixes = [];
+      state.truncated = false;
+      state.objectsLoaded = true;
+      renderObjects();
+      return;
+    }
+    var my = ++listingSeq;
+    var params = { bucket: bucket, prefix: state.prefix };
+    if (!state.flat) params.delimiter = '/';
+    try {
+      var data = await api('/api/objects?' + qs(params));
+      if (my !== listingSeq) return;
+      state.objects = data.objects || [];
+      state.prefixes = data.prefixes || [];
+      state.truncated = !!data.truncated;
+      state.objectsLoaded = true;
+    } catch (e) {
+      if (my !== listingSeq) return;
+      state.objects = [];
+      state.prefixes = [];
+      state.truncated = false;
+      state.objectsLoaded = true;
+      if (e.status === 404) {
+        toast('Bucket "' + bucket + '" no longer exists', 'error');
+        refreshBuckets();
+        return;
+      }
+      toast('Could not list objects: ' + e.message, 'error');
+    }
+    renderObjects();
+  }
+
+  function filteredSortedObjects() {
+    var q = (state.objectSearch || '').trim().toLowerCase();
+    var objs = state.objects.filter(function (o) {
+      if (!q) return true;
+      return String(o.key || '').toLowerCase().indexOf(q) >= 0;
+    });
+    var parts = splitSort(state.objectSort, OBJECT_SORT_FIELDS, OBJECT_SORT_DEFAULT_DIR, 'modified');
+    objs.sort(function (a, b) {
+      var ka = String(a.key || ''), kb = String(b.key || '');
+      var cmp = 0;
+      if (parts.field === 'modified') cmp = (Number(a.lastModifiedEpoch) || 0) - (Number(b.lastModifiedEpoch) || 0);
+      else if (parts.field === 'created') cmp = (Number(a.createdEpoch) || 0) - (Number(b.createdEpoch) || 0);
+      else if (parts.field === 'size') cmp = (Number(a.size) || 0) - (Number(b.size) || 0);
+      else if (parts.field === 'type') cmp = String(a.contentType || '').localeCompare(String(b.contentType || ''));
+      else cmp = ka.localeCompare(kb);
+      if (parts.dir === 'desc') cmp = -cmp;
+      return cmp || ka.localeCompare(kb);
+    });
+    return objs;
+  }
+
+  function filteredPrefixes() {
+    var q = (state.objectSearch || '').trim().toLowerCase();
+    var sort = state.objectSort || 'modified-desc';
+    var items = state.prefixes.filter(function (p) {
+      if (!q) return true;
+      return String(p).toLowerCase().indexOf(q) >= 0;
+    });
+    if (sort === 'name-desc') items.sort(function (a, b) { return b.localeCompare(a); });
+    else items.sort(function (a, b) { return a.localeCompare(b); });
+    return items;
+  }
+
+  function fileIconName(key, contentType) {
+    var base = String(key || '').split('/').pop();
+    var dot = base.lastIndexOf('.');
+    var ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+    if (ext && FILE_ICON_BY_EXT[ext]) return FILE_ICON_BY_EXT[ext];
+    var ct = String(contentType || '').toLowerCase();
+    if (ct.indexOf('image/') === 0) return 'image';
+    if (ct.indexOf('video/') === 0) return 'film';
+    if (ct.indexOf('audio/') === 0) return 'music';
+    if (ct.indexOf('text/') === 0) return 'file-text';
+    if (ct.indexOf('application/json') === 0 || ct.indexOf('application/xml') === 0 || ct.indexOf('application/javascript') === 0) return 'file-code';
+    if (ct.indexOf('application/pdf') === 0) return 'file-text';
+    if (ct.indexOf('application/zip') === 0 || ct.indexOf('application/gzip') === 0 || ct.indexOf('application/x-tar') === 0) return 'archive';
+    return 'file';
+  }
+
+  function objectIconNode(iconName, isFolder) {
+    return el('span', { className: 'obj-icon' + (isFolder ? ' is-folder' : ''), 'data-icon': iconName, 'aria-hidden': 'true' }, lucideIcon(iconName, 15));
+  }
+
+  function renderBreadcrumbs() {
+    var nav = $('breadcrumbs');
+    clear(nav);
+    if (!state.bucket) return;
+    var rootBtn = el('button', { type: 'button', className: 'crumb', title: 'Back to bucket root' }, state.bucket);
+    rootBtn.addEventListener('click', function () { setPrefix(''); });
+    nav.appendChild(rootBtn);
+    var parts = state.prefix.split('/');
+    var acc = '';
+    parts.forEach(function (part) {
+      if (!part) return;
+      acc += part + '/';
+      nav.appendChild(el('span', { className: 'crumb-sep', 'aria-hidden': 'true' }, '/'));
+      if (acc === state.prefix) {
+        nav.appendChild(el('span', { className: 'crumb-current', 'aria-current': 'location' }, part));
+      } else {
+        var target = acc;
+        var b = el('button', { type: 'button', className: 'crumb' }, part);
+        b.addEventListener('click', function () { setPrefix(target); });
+        nav.appendChild(b);
+      }
+    });
+  }
+
+  function renderObjects() {
+    var hasBucket = !!state.bucket;
+    show('browse-empty', !hasBucket);
+    show('browse-content', hasBucket);
+    show('objects-toolbar', hasBucket);
+    if (!hasBucket) {
+      setText('objects-heading', 'Objects');
+      setText('objects-header-meta', 'Select or create a bucket');
+      renderObjectPager(0, 1, 0, OBJECT_PAGE_SIZE_DEFAULT);
+      return;
+    }
+    var bMeta = state.buckets.filter(function (x) { return x.name === state.bucket; })[0];
+    setText('objects-heading', state.bucket);
+    setText('objects-header-meta', bMeta
+      ? (bMeta.objects + (bMeta.objects === 1 ? ' object' : ' objects') + ' · ' + fmtBytes(bMeta.size) + ' · bucket created ' + fmtDateOnly(bMeta.createdAt))
+      : 'Loading bucket…');
+    setText('upload-target-prefix', state.prefix || '/');
+    renderBreadcrumbs();
+
+    var body = $('objects-body');
+    clear(body);
+
+    var visPrefixes = filteredPrefixes();
+    var visObjects = filteredSortedObjects();
+    var rawTotal = state.prefixes.length + state.objects.length;
+    var visTotal = visPrefixes.length + visObjects.length;
+    var isSearching = !!(state.objectSearch && state.objectSearch.trim());
+
+    var summary;
+    if (!state.objectsLoaded) summary = 'Loading objects…';
+    else if (rawTotal === 0) summary = '0 objects in ' + (state.prefix ? ('"' + state.prefix + '"') : 'bucket root');
+    else {
+      summary = state.objects.length + (state.objects.length === 1 ? ' object' : ' objects');
+      if (state.prefixes.length) summary += ' · ' + state.prefixes.length + (state.prefixes.length === 1 ? ' folder' : ' folders');
+      if (isSearching) summary += ' · ' + visTotal + ' matching';
+      summary += ' · hover any timestamp for exact ISO-8601 UTC';
+    }
+    setText('objects-summary', summary);
+    setText('objects-caption', 'Objects in bucket ' + state.bucket + (state.prefix ? ' under prefix ' + state.prefix : ''));
+    show('objects-empty', state.objectsLoaded && rawTotal === 0);
+    show('objects-no-match', state.objectsLoaded && rawTotal > 0 && visTotal === 0 && isSearching);
+    show('objects-truncated', !!state.truncated);
+    show('objects-table', visTotal > 0);
+
+    var rows = [];
+    visPrefixes.forEach(function (p) { rows.push({ prefix: p }); });
+    visObjects.forEach(function (o) { rows.push({ object: o }); });
+    var pageSize = state.objectPageSize || OBJECT_PAGE_SIZE_DEFAULT;
+    var pageCount = Math.max(1, Math.ceil(visTotal / pageSize));
+    // Don't clamp a deep-linked page before the listing arrives; only loaded data can shrink it.
+    if (state.objectsLoaded) state.objectPage = clamp(state.objectPage || 1, 1, pageCount);
+    else state.objectPage = Math.max(1, state.objectPage || 1);
+    var start = (state.objectPage - 1) * pageSize;
+    var pageRows = rows.slice(start, start + pageSize);
+
+    pageRows.forEach(function (item) {
+      if (item.prefix !== undefined) {
+        var p = item.prefix;
+        var display = p.slice(state.prefix.length);
+        var openBtn = el('button', { type: 'button', className: 'key-btn is-folder', title: 'Open folder ' + p },
+          objectIconNode('folder', true),
+          el('span', { className: 'obj-name', text: display }));
+        openBtn.addEventListener('click', function () { setPrefix(p); });
+        var folderRow = el('tr', { className: 'is-clickable' },
+          el('td', { className: 'key-cell' }, openBtn),
+          el('td', { className: 'num mono dim', text: '—' }),
+          el('td', { className: 'col-opt ts-cell', text: '—' }),
+          el('td', { className: 'col-opt-lg ts-cell', text: '—' }),
+          el('td', { className: 'col-opt type-cell', text: 'folder' }),
+          el('td', { className: 'actions-cell' },
+            el('button', { type: 'button', className: 'link-action link-action-sm', on: { click: function (ev) { ev.stopPropagation(); setPrefix(p); } } }, 'Open'))
+        );
+        folderRow.addEventListener('click', function () { setPrefix(p); });
+        body.appendChild(folderRow);
+        return;
+      }
+      var o = item.object;
+      var objDisplay = state.flat ? o.key : (o.key.slice(state.prefix.length) || o.key);
+      var isSelected = !!(state.selectedObject && state.selectedObject.bucket === state.bucket && state.selectedObject.key === o.key);
+      var keyBtn = el('button', { type: 'button', className: 'key-btn', title: 'Inspect ' + o.key },
+        objectIconNode(fileIconName(o.key, o.contentType)),
+        el('span', { className: 'obj-name', text: objDisplay }));
+      keyBtn.addEventListener('click', function (ev) { ev.stopPropagation(); inspectObject(state.bucket, o.key); });
+      var delBtn = el('button', { type: 'button', className: 'link-action link-action-sm danger', 'aria-label': 'Delete ' + o.key }, 'Delete');
+      delBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        armConfirm(delBtn, 'Confirm', function () { deleteObject(state.bucket, o.key); });
+      });
+      var presignBtn = el('button', { type: 'button', className: 'link-action link-action-sm', 'aria-label': 'Presign ' + o.key }, 'Presign');
+      presignBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        jumpToPresign(state.bucket, o.key);
+      });
+      var typeNode = (o.partCount && o.partCount > 0)
+        ? el('span', { className: 'tag tag-multipart', title: 'Multipart object (' + o.partCount + ' parts)', text: 'multipart (' + o.partCount + ')' })
+        : el('span', { text: shortContentType(o.contentType), title: o.contentType || '' });
+      var modIso = o.lastModified || '';
+      var creIso = o.createdAt || o.lastModified || '';
+      var modEp = o.lastModifiedEpoch || 0;
+      var creEp = o.createdEpoch || o.lastModifiedEpoch || 0;
+
+      var objRow = el('tr', { className: 'is-clickable' + (isSelected ? ' is-selected' : '') },
+        el('td', { className: 'key-cell' }, keyBtn),
+        el('td', { className: 'num mono', text: fmtBytes(o.size), title: String(o.size) + ' bytes' }),
+        el('td', { className: 'col-opt ts-cell', text: fmtRelative(modEp, modIso), title: fmtDateTime(modIso) }),
+        el('td', { className: 'col-opt-lg ts-cell', text: fmtRelative(creEp, creIso), title: fmtDateTime(creIso) }),
+        el('td', { className: 'col-opt type-cell' }, typeNode),
+        el('td', { className: 'actions-cell' }, presignBtn, delBtn)
+      );
+      objRow.addEventListener('click', function () { inspectObject(state.bucket, o.key); });
+      body.appendChild(objRow);
+    });
+
+    renderObjectPager(visTotal, pageCount, start, pageSize);
+  }
+
+  async function deleteObject(bucket, key) {
+    try {
+      await api('/api/object?' + qs({ bucket: bucket, key: key }), { method: 'DELETE' });
+      toast('Deleted ' + key);
+    } catch (e) {
+      toast('Delete failed: ' + e.message, 'error');
+      return;
+    }
+    var wasOpen = !!(state.selectedObject && state.selectedObject.bucket === bucket && state.selectedObject.key === key);
+    if (wasOpen) {
+      state.selectedObject = null;
+      state.selectedObjectEtag = '';
+      resetInspector();
+      }
+    await refreshBuckets();
+    syncRoute('replace');
+    if (wasOpen) {
+      var rf = $('objects-refresh');
+      if (rf && !rf.hidden) rf.focus();
+    }
+  }
+
+  async function createTextObject(ev) {
+    ev.preventDefault();
+    var errEl = $('new-object-error');
+    errEl.hidden = true;
+    setText('new-object-error', '');
+    if (!state.bucket) { setText('new-object-error', 'Select a bucket first.'); errEl.hidden = false; return; }
+    var keyInput = $('new-object-key');
+    var bodyInput = $('new-object-body');
+    var rawKey = keyInput.value.trim();
+    if (!rawKey) {
+      setText('new-object-error', 'Enter an object key.');
+      errEl.hidden = false; keyInput.focus();
+      return;
+    }
+    var key = listKey(state.prefix, rawKey);
+    var text = bodyInput.value;
+    var btn = ev.currentTarget.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    try {
+      await api('/api/object?' + qs({ bucket: state.bucket, key: key, content_type: 'text/plain; charset=utf-8' }), {
+        method: 'PUT', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: text
+      });
+      keyInput.value = '';
+      bodyInput.value = '';
+      state.objectPage = 1;
+      toast('Created ' + key);
+      await refreshBuckets();
+    } catch (e) {
+      setText('new-object-error', e.message);
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function uploadFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    var status = $('upload-status');
+    if (!files.length) return;
+    if (!state.bucket) { status.textContent = 'Select a bucket first.'; return; }
+    setUploadDrawerOpen(true, false);
+    var limit = state.info && state.info.maxBody ? state.info.maxBody : 0;
+    var done = 0, failed = 0;
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      status.textContent = 'Uploading ' + (i + 1) + ' of ' + files.length + ': ' + file.name + '\u2026';
+      if (limit && file.size > limit) {
+        failed++;
+        toast('"' + file.name + '" is ' + fmtBytes(file.size) + '; the upload limit is ' + fmtBytes(limit) + '. Use the AWS CLI for multipart uploads.', 'error');
+        continue;
+      }
+      var name = (file.name || 'unnamed').replace(/^\/+/, '');
+      var key = listKey(state.prefix, name);
+      try {
+        await api('/api/object?' + qs({ bucket: state.bucket, key: key, content_type: file.type || 'application/octet-stream' }), {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file
+        });
+        done++;
+      } catch (e) {
+        failed++;
+        toast('Upload failed for ' + key + ': ' + e.message, 'error');
+      }
+    }
+    status.textContent = done + ' uploaded' + (failed ? ', ' + failed + ' failed' : '') + '.';
+    $('upload-input').value = '';
+    if (done > 0) {
+      state.objectPage = 1;
+      toast(done + (done === 1 ? ' file uploaded' : ' files uploaded'));
+      await refreshBuckets();
+    }
+  }
+
+  // ---------------------------------------------------------------- right-hand inspector
+
+  function setInspectorHeader(title, badgeText, badgeCls) {
+    setText('inspector-title', title);
+    var badge = $('inspector-badge');
+    if (badge) {
+      badge.textContent = badgeText;
+      badge.className = 'tag' + (badgeCls ? (' ' + badgeCls) : '');
+    }
+  }
+
+  function resetInspector() {
+    state.inspectorMode = 'empty';
+    state.inspectorRequestId = '';
+    setInspectorHeader('Inspector', 'Empty', '');
+    var body = $('inspector-body');
+    clear(body);
+    body.appendChild(el('div', { className: 'inspector-empty' },
+      el('p', { className: 'hint', text: 'Select an object or a 403 error row to inspect metadata, preview, or SigV4 diff.' })
+    ));
+  }
+
+  function metaGrid(rows) {
+    var grid = el('dl', { className: 'meta-grid' });
+    rows.forEach(function (r) {
+      if (r[1] === null || r[1] === undefined || r[1] === '') return;
+      grid.appendChild(el('dt', { text: r[0] }));
+      grid.appendChild(el('dd', null, r[1] instanceof Node ? r[1] : String(r[1])));
+    });
+    return grid;
+  }
+
+  async function inspectObject(bucket, key) {
+    state.selectedObject = { bucket: bucket, key: key };
+    state.selectedObjectEtag = '';
+    state.inspectorMode = 'object';
+    state.inspectorRequestId = '';
+    renderObjects();
+    syncRoute('replace');
+    setInspectorHeader(key, 'Object', 'tag-primary');
+    var body = $('inspector-body');
+    clear(body);
+    body.appendChild(el('p', { className: 'hint', text: 'Loading object details…' }));
+    openInspectorPane();
+
+    var data;
+    try {
+      data = await api('/api/object?' + qs({ bucket: bucket, key: key }));
+    } catch (e) {
+      if (state.inspectorMode !== 'object' || !state.selectedObject || state.selectedObject.key !== key || state.selectedObject.bucket !== bucket) return;
+      clear(body);
+      body.appendChild(el('p', { className: 'form-error', role: 'alert', text: 'Could not load object: ' + e.message }));
+      return;
+    }
+    if (state.inspectorMode !== 'object' || !state.selectedObject || state.selectedObject.key !== key || state.selectedObject.bucket !== bucket) return;
+    state.selectedObjectEtag = data.etag || '';
+    clear(body);
+
+    // Quick actions
+    var delBtn = el('button', { type: 'button', className: 'btn btn-danger btn-xs', 'aria-label': 'Delete object ' + key }, 'Delete object');
+    delBtn.addEventListener('click', function () {
+      armConfirm(delBtn, 'Confirm delete', function () { deleteObject(bucket, key); });
+    });
+    var actions = el('div', { className: 'inspector-actions' },
+      el('button', { type: 'button', className: 'btn btn-secondary btn-xs', on: { click: function () { copyText(key, 'Object key copied'); } } }, 'Copy key'),
+      el('button', { type: 'button', className: 'btn btn-secondary btn-xs', disabled: !state.selectedObjectEtag, on: { click: function () { copyText(state.selectedObjectEtag, 'ETag copied'); } } }, 'Copy ETag'),
+      el('button', { type: 'button', className: 'btn btn-secondary btn-xs', on: { click: function () { jumpToPresign(bucket, key); } } }, 'Presign'),
+      el('a', { className: 'btn btn-secondary btn-xs', href: '/api/download?' + qs({ bucket: bucket, key: key }), download: '' }, 'Download'),
+      delBtn
+    );
+    body.appendChild(actions);
+
+    // Safe inline preview (raster allowlist / read-only text)
+    var previewBlock = el('div', { className: 'preview-block' });
+    previewBlock.appendChild(el('span', { className: 'preview-label', text: 'Preview' }));
+    var pv = data.preview;
+    if (pv && pv.kind === 'text') {
+      previewBlock.appendChild(el('pre', { className: 'code-block wrap preview-text', tabindex: '0', 'aria-label': 'Text preview of ' + key, text: pv.text }));
+      previewBlock.appendChild(el('p', { className: 'hint', text: 'Showing up to ' + fmtBytes(data.previewLimit) + ' (read-only).' }));
+    } else if (pv && pv.kind === 'image') {
+      var img = el('img', { className: 'preview-img', alt: 'Image preview of ' + key });
+      img.src = 'data:' + (pv.contentType || 'image/png') + ';base64,' + pv.base64;
+      previewBlock.appendChild(img);
+      previewBlock.appendChild(el('p', { className: 'hint', text: 'Rendered from stored bytes (' + fmtBytes(data.size) + ').' }));
+    } else {
+      var reason = (data.size > data.previewLimit)
+        ? ('Preview unavailable: object is ' + fmtBytes(data.size) + ', exceeding ' + fmtBytes(data.previewLimit) + ' inline limit.')
+        : ('No inline preview for "' + data.contentType + '". Download to inspect.');
+      previewBlock.appendChild(el('div', { className: 'preview-none', text: reason }));
+    }
+    body.appendChild(previewBlock);
+
+    // Metadata
+    var metaSec = el('section', { className: 'detail-section', 'aria-label': 'Object metadata' });
+    metaSec.appendChild(el('h3', { text: 'Metadata' }));
+    metaSec.appendChild(metaGrid([
+      ['Key', data.key],
+      ['Bucket', data.bucket],
+      ['Size', fmtBytes(data.size) + ' (' + data.size + ' B)'],
+      ['Type', data.contentType],
+      ['Storage class', data.storageClass],
+      ['ETag', '"' + data.etag + '"'],
+      ['Modified', fmtDateTime(data.lastModified)],
+      ['Created', fmtDateTime(data.createdAt || data.lastModified)],
+      ['Multipart', data.partCount > 0 ? (data.partCount + ' parts') : 'Single PUT'],
+      ['Checksum type', data.checksumType || 'None']
+    ]));
+    body.appendChild(metaSec);
+
+    if (data.checksums && data.checksums.length) {
+      body.appendChild(el('section', { className: 'detail-section', 'aria-label': 'Checksums' },
+        el('h3', { text: 'Checksums' }),
+        metaGrid(data.checksums.map(function (c) { return [c.name, c.value]; }))
+      ));
+    }
+    if (data.headers && data.headers.length) {
+      body.appendChild(el('section', { className: 'detail-section', 'aria-label': 'System headers' },
+        el('h3', { text: 'System headers' }),
+        metaGrid(data.headers.map(function (c) { return [c.name, c.value]; }))
+      ));
+    }
+    if (data.userMeta && data.userMeta.length) {
+      body.appendChild(el('section', { className: 'detail-section', 'aria-label': 'User metadata' },
+        el('h3', { text: 'User metadata (x-amz-meta-*)' }),
+        metaGrid(data.userMeta.map(function (c) { return ['x-amz-meta-' + c.name, c.value]; }))
+      ));
+    }
+  }
+
+  function renderSigDiffChars(a, b) {
+    var code = el('code', { className: 'value' });
+    var sa = String(a || ''), sb = String(b || '');
+    if (!sa) { code.textContent = '—'; return code; }
+    var run = '';
+    var runDiff = null;
+    for (var i = 0; i < sa.length; i++) {
+      var isDiff = (i >= sb.length) || (sa.charAt(i) !== sb.charAt(i));
+      if (runDiff === null) runDiff = isDiff;
+      if (isDiff !== runDiff) {
+        if (runDiff) code.appendChild(el('span', { className: 'sig-diff', text: run }));
+        else code.appendChild(document.createTextNode(run));
+        run = '';
+        runDiff = isDiff;
+      }
+      run += sa.charAt(i);
+    }
+    if (run) {
+      if (runDiff) code.appendChild(el('span', { className: 'sig-diff', text: run }));
+      else code.appendChild(document.createTextNode(run));
+    }
+    return code;
+  }
+
+  async function inspectSigv4(requestId) {
+    state.inspectorMode = 'sigv4';
+    state.inspectorRequestId = requestId;
+    state.selectedObject = null;
+    state.selectedObjectEtag = '';
+    renderObjects();
+    syncRoute('replace');
+    setInspectorHeader('SigV4 · ' + requestId, 'Error', 'tag-danger');
+    var body = $('inspector-body');
+    clear(body);
+    body.appendChild(el('p', { className: 'hint', text: 'Loading SigV4 diagnostic snapshot…' }));
+    openInspectorPane();
+
+    try {
+      var d = await api('/api/sigv4-diff?' + qs({ requestId: requestId }));
+      if (state.inspectorMode !== 'sigv4' || state.inspectorRequestId !== requestId) return;
+      clear(body);
+      body.appendChild(el('section', { className: 'detail-section', 'aria-label': 'Failure summary' },
+        el('h3', { text: 'Failure summary' }),
+        metaGrid([
+          ['Request ID', d.requestId],
+          ['Reason', d.reason || 'Signature mismatch'],
+          ['Mode', d.mode],
+          ['Key matched', d.accessKeyMatched ? 'Yes' : 'No'],
+          ['Region', (d.region || '—') + ' / expected ' + (d.expectedRegion || '—')],
+          ['X-Amz-Date', d.amzDate],
+          ['Scope', d.scope],
+          ['Signed headers', (d.signedHeaders || []).join('; ')],
+          ['Payload hash', d.payloadHash],
+          ['Canonical query', d.canonicalQuery || '(empty)']
+        ])
+      ));
+      body.appendChild(el('section', { className: 'detail-section', 'aria-label': 'Signature diff' },
+        el('h3', { text: 'Signature comparison (differences highlighted)' }),
+        el('div', { className: 'sigv4-stack' },
+          el('div', { className: 'sigv4-sig' },
+            el('span', { className: 'micro', text: 'Provided' }),
+            renderSigDiffChars(d.providedSignature, d.expectedSignature)
+          ),
+          el('div', { className: 'sigv4-sig' },
+            el('span', { className: 'micro', text: 'Expected' }),
+            renderSigDiffChars(d.expectedSignature, d.providedSignature)
+          )
+        )
+      ));
+      body.appendChild(el('section', { className: 'detail-section', 'aria-label': 'Canonical request' },
+        el('h3', { text: 'CanonicalRequest' }),
+        el('pre', { className: 'code-block wrap', tabindex: '0', text: d.canonicalRequest || '' })
+      ));
+      body.appendChild(el('section', { className: 'detail-section', 'aria-label': 'String to sign' },
+        el('h3', { text: 'StringToSign' }),
+        el('pre', { className: 'code-block wrap', tabindex: '0', text: d.stringToSign || '' })
+      ));
+    } catch (e) {
+      if (state.inspectorMode !== 'sigv4' || state.inspectorRequestId !== requestId) return;
+      clear(body);
+      body.appendChild(el('p', { className: 'form-error', role: 'alert', text: e.message }));
+    }
+  }
+
+  // ---------------------------------------------------------------- keys, snippets, presign
+
+  function jumpToPresign(bucket, key) {
+    activateTab('keys', false);
+    if (!isDesktop()) closeMobileDrawers(false);
+    if (bucket) {
+      state.presignBucket = bucket;
+      var sel = $('presign-bucket');
+      if (sel) sel.value = bucket;
+    }
+    var keyInput = $('presign-key');
+    if (keyInput) {
+      keyInput.value = key || '';
+      keyInput.focus();
+    }
+  }
+
+  async function fetchSecretKey() {
+    var data = await api('/api/credentials/reveal', { method: 'POST' });
+    return (data && typeof data.secretKey === 'string') ? data.secretKey : '';
+  }
+
+  function renderKeys() {
+    var info = state.info;
+    if (!info) return;
+    var ep = clientEndpoint(info);
+    setText('endpoint-value', ep);
+    var meta = $('endpoint-meta');
+    clear(meta);
+    [['Profile', info.profile], ['Signing region', info.region], ['API port', String(info.apiPort)], ['Console port', String(info.uiPort)]].forEach(function (r) {
+      meta.appendChild(el('dt', { text: r[0] }));
+      meta.appendChild(el('dd', { text: r[1] }));
+    });
+    setText('access-key-value', state.revealAccess ? info.accessKey : MASK);
+    var secretDisplay = (state.revealSecret && state.revealedSecret !== null) ? state.revealedSecret : (info.secretKeyMasked || MASK);
+    setText('secret-key-value', secretDisplay);
+    var ta = $('toggle-access'), ts = $('toggle-secret');
+    ta.setAttribute('aria-pressed', state.revealAccess ? 'true' : 'false');
+    ts.setAttribute('aria-pressed', state.revealSecret ? 'true' : 'false');
+    ta.textContent = state.revealAccess ? 'Hide' : 'Reveal';
+    ts.textContent = state.revealSecret ? 'Hide' : 'Reveal';
+    renderSnippets();
+  }
+
+  function buildSnippets(info) {
+    var ep = clientEndpoint(info);
+    var isR2 = info.profile === 'r2';
+    var region = isR2 ? 'auto' : info.region;
+    var ak = info.accessKey;
+    var sk = state.revealedSecret !== null ? state.revealedSecret : 'YOUR_SECRET_KEY';
+    var secretNote = state.revealedSecret !== null ? '' : '# (Click Reveal above to embed your secret key directly.)\n';
+    var bucket = state.bucket || 'my-bucket';
+    var sampleKey = (state.prefix || '') + 'hello.txt';
+    var jakey = JSON.stringify(ak), jsk = JSON.stringify(sk), jep = JSON.stringify(ep), jregion = JSON.stringify(region);
+    var jbucket = JSON.stringify(bucket), jkey = JSON.stringify(sampleKey);
+    var s3BucketUri = shq('s3://' + bucket);
+    var s3ObjUri = shq('s3://' + bucket + '/' + sampleKey);
+    var createBucketCli = isR2
+      ? 'aws --endpoint-url ' + shq(ep) + ' s3api create-bucket --bucket ' + shq(bucket) + ' --create-bucket-configuration LocationConstraint=auto'
+      : 'aws --endpoint-url ' + shq(ep) + ' s3 mb ' + s3BucketUri;
+    var r2EnvNote = isR2 ? '# R2 profile: signing region is "auto"; expired presigned URLs return 403 ExpiredRequest.\n' : '';
+
+    var env = [
+      '# AWS CLI v2 and SDKs read these environment variables:',
+      r2EnvNote + secretNote + 'export AWS_ACCESS_KEY_ID=' + shq(ak),
+      'export AWS_SECRET_ACCESS_KEY=' + shq(sk),
+      'export AWS_DEFAULT_REGION=' + shq(region),
+      'export AWS_ENDPOINT_URL=' + shq(ep),
+      '',
+      'aws s3 ls',
+      isR2 ? ('aws s3api create-bucket --bucket ' + shq(bucket) + ' --create-bucket-configuration LocationConstraint=auto') : ('aws s3 mb ' + s3BucketUri),
+      'aws s3 cp ./hello.txt ' + s3ObjUri
+    ].join('\n');
+
+    var cli = [
+      '# Explicit endpoint & credentials:',
+      r2EnvNote + secretNote + 'export AWS_ACCESS_KEY_ID=' + shq(ak),
+      'export AWS_SECRET_ACCESS_KEY=' + shq(sk),
+      '',
+      createBucketCli,
+      'aws --endpoint-url ' + shq(ep) + ' s3 cp ./hello.txt ' + s3ObjUri,
+      'aws --endpoint-url ' + shq(ep) + ' s3 ls ' + s3BucketUri + ' --recursive',
+      'aws --endpoint-url ' + shq(ep) + ' s3 cp ' + s3ObjUri + ' ./hello.txt',
+      'aws --endpoint-url ' + shq(ep) + ' s3 rm ' + s3ObjUri,
+      'aws --endpoint-url ' + shq(ep) + ' s3 rb ' + s3BucketUri
+    ].join('\n');
+
+    var r2JsNote = isR2 ? '// R2 profile: region must be "auto"; LocationConstraint=auto applies on CreateBucket.\n' : '';
+    var node = [
+      '// npm install @aws-sdk/client-s3',
+      r2JsNote + 'import { S3Client, PutObjectCommand, ListObjectsV2Command, GetObjectCommand } from "@aws-sdk/client-s3";',
+      '',
+      'const s3 = new S3Client({',
+      '  region: ' + jregion + ',',
+      '  endpoint: ' + jep + ',',
+      '  forcePathStyle: true,',
+      '  credentials: { accessKeyId: ' + jakey + ', secretAccessKey: ' + jsk + ' },',
+      '});',
+      '',
+      'await s3.send(new PutObjectCommand({ Bucket: ' + jbucket + ', Key: ' + jkey + ', Body: "hello from Node" }));',
+      'const list = await s3.send(new ListObjectsV2Command({ Bucket: ' + jbucket + ' }));',
+      'const obj = await s3.send(new GetObjectCommand({ Bucket: ' + jbucket + ', Key: ' + jkey + ' }));',
+      'console.log(await obj.Body.transformToString(), (list.Contents || []).map((o) => o.Key));'
+    ].join('\n');
+
+    var r2PyNote = isR2 ? '# R2 profile: region_name="auto"; pass CreateBucketConfiguration={"LocationConstraint": "auto"}.\n' : '';
+    var pyCreate = isR2
+      ? 's3.create_bucket(Bucket=' + jbucket + ', CreateBucketConfiguration={"LocationConstraint": "auto"})'
+      : 's3.create_bucket(Bucket=' + jbucket + ')';
+    var py = [
+      '# pip install boto3',
+      r2PyNote + 'import boto3',
+      'from botocore.config import Config',
+      '',
+      's3 = boto3.client(',
+      '    "s3",',
+      '    endpoint_url=' + jep + ',',
+      '    region_name=' + jregion + ',',
+      '    aws_access_key_id=' + jakey + ',',
+      '    aws_secret_access_key=' + jsk + ',',
+      '    config=Config(s3={"addressing_style": "path"}),',
+      ')',
+      '',
+      pyCreate,
+      's3.put_object(Bucket=' + jbucket + ', Key=' + jkey + ', Body=b"hello from boto3")',
+      'print(s3.list_objects_v2(Bucket=' + jbucket + ').get("Contents", []))',
+      'print(s3.get_object(Bucket=' + jbucket + ', Key=' + jkey + ')["Body"].read())'
+    ].join('\n');
+
+    var curlUrl = state.presign ? state.presign.url : 'PASTE_A_PRESIGNED_URL_HERE';
+    var curl = (state.presign && state.presign.method === 'PUT')
+      ? [
+          '# Upload with the presigned PUT URL (expires in ' + state.presign.expires + ' s):',
+          'curl -sS -X PUT --data-binary @hello.txt ' + shq(curlUrl),
+          '',
+          '# Or curl with --aws-sigv4:',
+          'curl -sS --aws-sigv4 "aws:amz:' + region + ':s3" --user ' + shq(ak + ':' + sk) + ' -X PUT --data-binary @hello.txt ' + shq(ep + '/' + bucket + '/' + sampleKey)
+        ].join('\n')
+      : [
+          '# Download with the presigned GET URL:',
+          'curl -sS -o hello.txt ' + shq(curlUrl),
+          '',
+          '# Or curl with --aws-sigv4:',
+          'curl -sS --aws-sigv4 "aws:amz:' + region + ':s3" --user ' + shq(ak + ':' + sk) + ' ' + shq(ep + '/' + bucket + '/' + sampleKey)
+        ].join('\n');
+
+    return [
+      { id: 'env', title: 'Environment variables (AWS CLI v2 & SDKs)', code: env },
+      { id: 'cli', title: 'AWS CLI commands', code: cli },
+      { id: 'presign-curl', title: 'curl with a presigned URL', code: curl },
+      { id: 'node', title: 'Node.js (@aws-sdk/client-s3)', code: node },
+      { id: 'python', title: 'Python (boto3)', code: py }
+    ];
+  }
+
+  function renderSnippets() {
+    if (!state.info) return;
+    var list = $('snippets-list');
+    clear(list);
+    buildSnippets(state.info).forEach(function (s) {
+      var copyBtn = el('button', { type: 'button', className: 'btn btn-secondary btn-sm', 'aria-label': 'Copy ' + s.title + ' snippet' }, 'Copy');
+      copyBtn.addEventListener('click', function () { copyText(s.code, s.title + ' copied'); });
+      list.appendChild(el('article', { className: 'snippet' },
+        el('div', { className: 'snippet-head' },
+          el('h3', { text: s.title }),
+          copyBtn
+        ),
+        el('pre', { className: 'code-block', tabindex: '0', 'aria-label': s.title + ' snippet' },
+          el('code', { text: s.code })
+        )
+      ));
+    });
+  }
+
+  async function generatePresign(ev) {
+    ev.preventDefault();
+    var errEl = $('presign-error');
+    errEl.hidden = true;
+    setText('presign-error', '');
+    var bucket = $('presign-bucket').value;
+    var key = $('presign-key').value.trim();
+    var method = $('presign-method').value;
+    var expiresRaw = $('presign-expires').value;
+    var hostOverride = ($('presign-host') ? $('presign-host').value.trim() : '');
+    if (!bucket) { setText('presign-error', 'Create a bucket first.'); errEl.hidden = false; return; }
+    if (!key) { setText('presign-error', 'Enter an object key.'); errEl.hidden = false; $('presign-key').focus(); return; }
+    var expires = parseInt(expiresRaw, 10);
+    if (isNaN(expires)) expires = 300;
+    var params = { bucket: bucket, key: key, method: method, expires: expires };
+    if (hostOverride) params.host = hostOverride;
+    var btn = ev.currentTarget.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    try {
+      var data = await api('/api/presign?' + qs(params));
+      state.presign = data;
+      state.presignBucket = bucket;
+      $('presign-url').value = data.url;
+      setText('presign-result-method', data.method);
+      setText('presign-meta', 'Signed for host ' + data.host + ' · expires in ' + data.expires + ' s · valid until ' + fmtDateTime(data.expiresAt) + (data.expires !== expires ? ' (clamped to 1–604800 s)' : ''));
+      show('presign-result', true);
+      var openLink = $('presign-open');
+      if (data.method === 'GET') {
+        openLink.setAttribute('href', data.url);
+        openLink.hidden = false;
+      } else {
+        openLink.hidden = true;
+      }
+      renderSnippets();
+      toast('Presigned ' + data.method + ' URL generated');
+    } catch (e) {
+      setText('presign-error', e.message);
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function initKeys() {
+    $('sidebar-copy-endpoint').addEventListener('click', function () {
+      if (state.info) copyText(clientEndpoint(state.info), 'Endpoint copied');
+    });
+    $('copy-endpoint').addEventListener('click', function () {
+      if (state.info) copyText(clientEndpoint(state.info), 'Endpoint copied');
+    });
+    $('toggle-access').addEventListener('click', function () {
+      state.revealAccess = !state.revealAccess;
+      renderKeys();
+    });
+    $('toggle-secret').addEventListener('click', async function () {
+      if (state.revealSecret) {
+        state.revealSecret = false;
+        state.revealedSecret = null;
+        renderKeys();
+        return;
+      }
+      var btn = $('toggle-secret');
+      btn.disabled = true;
+      try {
+        state.revealedSecret = await fetchSecretKey();
+        state.revealSecret = true;
+        renderKeys();
+      } catch (e) {
+        toast('Could not reveal secret key: ' + e.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $('copy-access').addEventListener('click', function () {
+      if (state.info) copyText(state.info.accessKey, 'Access key copied');
+    });
+    $('copy-secret').addEventListener('click', async function () {
+      if (state.revealedSecret !== null) {
+        copyText(state.revealedSecret, 'Secret key copied');
+        return;
+      }
+      try {
+        var sk = await fetchSecretKey();
+        copyText(sk, 'Secret key copied');
+      } catch (e) {
+        toast('Could not copy secret key: ' + e.message, 'error');
+      }
+    });
+    $('presign-form').addEventListener('submit', generatePresign);
+    $('presign-copy').addEventListener('click', function () {
+      if (state.presign) copyText(state.presign.url, 'Presigned URL copied');
+    });
+    $('presign-bucket').addEventListener('change', function (ev) {
+      state.presignBucket = ev.currentTarget.value;
+    });
+  }
+
+  // ---------------------------------------------------------------- bucket settings
+
+  function renderSettings() {
+    var info = state.info;
+    if (info) {
+      var summary = $('profile-summary');
+      clear(summary);
+      var profileNote = info.profile === 'r2'
+        ? 'R2 profile: region auto, NFC key normalization, expired presigned URLs return 403 ExpiredRequest.'
+        : 'S3 profile: AWS S3 semantics, region ' + info.region + ', expired presigned URLs return 403 AccessDenied.';
+      summary.appendChild(el('div', { className: 'profile-line' },
+        el('span', { className: 'tag tag-primary', text: info.profile }),
+        el('span', { className: 'tag', text: 'region ' + info.region }),
+        el('span', { className: 'tag', text: info.dataMode === 'memory' ? 'memory mode' : 'filesystem' })
+      ));
+      summary.appendChild(el('p', { className: 'hint', text: profileNote }));
+
+      var limits = $('limits-list');
+      clear(limits);
+      [
+        ['Endpoint', clientEndpoint(info)],
+        ['Data', info.memory ? 'memory (ephemeral)' : info.dataDir],
+        ['Max body', fmtBytes(info.maxBody) + ' (' + info.maxBody + ' B)'],
+        ['Single PUT max', '5 GiB'],
+        ['Key length', '1 – ' + info.keyMaxBytes + ' UTF-8 B'],
+        ['User metadata', fmtBytes(info.metadataLimit)],
+        ['Presign expiry', '1 – ' + info.presignMaxExpires + ' s (7 days)'],
+        ['Expired code', '403 ' + info.presignExpiredCode],
+        ['Clock skew', '±' + info.skewSeconds + ' s'],
+        ['Data format', 'v' + info.dataFormat + ' · bloodfs ' + info.version + ' · blood ' + info.blood]
+      ].forEach(function (r) {
+        limits.appendChild(el('dt', { text: r[0] }));
+        limits.appendChild(el('dd', { text: r[1] }));
+      });
+    }
+
+    var sel = $('settings-bucket-select');
+    sel.value = state.bucket || (state.buckets.length ? state.buckets[0].name : '');
+    var hasBucket = !!state.bucket;
+    show('settings-bucket-empty', !hasBucket);
+    show('settings-bucket-info', hasBucket);
+    show('delete-bucket-block', hasBucket);
+    show('delete-bucket-none', !hasBucket);
+    if (hasBucket) {
+      var b = state.buckets.filter(function (x) { return x.name === state.bucket; })[0];
+      var meta = $('bucket-meta');
+      clear(meta);
+      [
+        ['Name', state.bucket],
+        ['Created', b ? fmtDateTime(b.createdAt) : '—'],
+        ['Objects', b ? String(b.objects) : '0'],
+        ['Size', b ? fmtBytes(b.size) : '0 B'],
+        ['CORS rules', b ? String(b.corsRules) : '0']
+      ].forEach(function (r) {
+        meta.appendChild(el('dt', { text: r[0] }));
+        meta.appendChild(el('dd', { text: r[1] }));
+      });
+      setText('delete-bucket-name', state.bucket);
+    }
+    renderCorsState();
+  }
+
+  function formatCors(rules) {
+    return JSON.stringify({ rules: rules || [] }, null, 2);
+  }
+
+  function hideCorsError() {
+    var e = $('cors-error');
+    e.hidden = true;
+    e.textContent = '';
+  }
+
+  function showCorsError(msg) {
+    var e = $('cors-error');
+    e.textContent = msg;
+    e.hidden = false;
+  }
+
+  function setCorsDirty(flag) {
+    state.corsDirty = flag;
+    show('cors-dirty', flag);
+  }
+
+  function renderCorsState() {
+    var hasBucket = !!state.bucket;
+    show('cors-none-bucket', !hasBucket);
+    show('cors-editor', hasBucket);
+    ['cors-save', 'cors-reload', 'cors-delete'].forEach(function (id) { $(id).disabled = !hasBucket; });
+    if (!hasBucket) {
+      $('cors-json').value = '';
+      setCorsDirty(false);
+    }
+  }
+
+  async function loadCors() {
+    var bucket = state.bucket;
+    if (!bucket) {
+      state.corsLoadedFor = null;
+      setCorsDirty(false);
+      hideCorsError();
+      renderCorsState();
+      return;
+    }
+    try {
+      var data = await api('/api/cors?' + qs({ bucket: bucket }));
+      if (bucket !== state.bucket || state.corsDirty) return;
+      state.corsLoadedFor = bucket;
+      $('cors-json').value = formatCors(data.rules || []);
+      setCorsDirty(false);
+      hideCorsError();
+      renderCorsState();
+    } catch (e) {
+      if (bucket !== state.bucket) return;
+      if (e.status === 404) {
+        state.corsLoadedFor = bucket;
+        $('cors-json').value = formatCors([]);
+        setCorsDirty(false);
+        hideCorsError();
+        renderCorsState();
+      } else {
+        toast('Could not load CORS rules: ' + e.message, 'error');
+      }
+    }
+  }
+
+  async function saveCors() {
+    if (!state.bucket) return;
+    hideCorsError();
+    var text = $('cors-json').value;
+    var parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (e) {
+      showCorsError('Invalid JSON: ' + e.message);
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.rules)) {
+      showCorsError('Expected a JSON object with a "rules" array, for example {"rules": [...]}.');
+      return;
+    }
+    var btn = $('cors-save');
+    btn.disabled = true;
+    try {
+      var data = await api('/api/cors?' + qs({ bucket: state.bucket }), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: text
+      });
+      $('cors-json').value = formatCors(data.rules || []);
+      state.corsLoadedFor = state.bucket;
+      setCorsDirty(false);
+      toast('CORS rules saved for ' + state.bucket);
+      refreshBucketsListOnly();
+    } catch (e) {
+      showCorsError(e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function refreshBucketsListOnly() {
+    try {
+      var data = await api('/api/buckets');
+      state.buckets = (data && data.buckets) || [];
+      renderBuckets();
+      renderBucketSelectors();
+      renderSettings();
+      refreshState(true);
+    } catch (e) { /* non-critical */ }
+  }
+
+  async function deleteCors() {
+    if (!state.bucket) return;
+    hideCorsError();
+    try {
+      await api('/api/cors?' + qs({ bucket: state.bucket }), { method: 'DELETE' });
+      $('cors-json').value = formatCors([]);
+      setCorsDirty(false);
+      toast('CORS configuration cleared for ' + state.bucket);
+      refreshBucketsListOnly();
+    } catch (e) {
+      showCorsError(e.message);
+    }
+  }
+
+  function resetDeleteBucketConfirm() {
+    show('delete-bucket-confirm', false);
+    show('delete-bucket-start', true);
+    var errEl = $('delete-bucket-error');
+    errEl.hidden = true;
+    errEl.textContent = '';
+  }
+
+  async function confirmDeleteBucket() {
+    if (!state.bucket) return;
+    var bucket = state.bucket;
+    var errEl = $('delete-bucket-error');
+    errEl.hidden = true;
+    var btn = $('delete-bucket-confirm-btn');
+    btn.disabled = true;
+    try {
+      await api('/api/buckets?' + qs({ name: bucket }), { method: 'DELETE' });
+      toast('Bucket "' + bucket + '" deleted');
+      state.bucket = null;
+      state.prefix = '';
+      state.selectedObject = null;
+      state.objectPage = 1;
+      state.pendingObjectKey = null;
+      state.pendingObjectBucket = null;
+      state.corsLoadedFor = null;
+      state.corsDirty = false;
+      resetDeleteBucketConfirm();
+      await refreshBuckets();
+      syncRoute('replace');
+    } catch (e) {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function initSettings() {
+    $('settings-bucket-select').addEventListener('change', function (ev) {
+      var name = ev.currentTarget.value;
+      if (name && name !== state.bucket) {
+        selectBucket(name);
+        resetDeleteBucketConfirm();
+      }
+    });
+    $('cors-json').addEventListener('input', function () {
+      setCorsDirty(true);
+      hideCorsError();
+    });
+    $('cors-save').addEventListener('click', saveCors);
+    $('cors-reload').addEventListener('click', function () {
+      hideCorsError();
+      setCorsDirty(false);
+      if (state.bucket) loadCors(); else renderCorsState();
+      toast('CORS rules reloaded from the server');
+    });
+    $('cors-delete').addEventListener('click', function () {
+      var btn = $('cors-delete');
+      armConfirm(btn, 'Confirm delete', deleteCors);
+    });
+    $('uploads-refresh').addEventListener('click', loadUploads);
+    $('delete-bucket-start').addEventListener('click', function () {
+      show('delete-bucket-start', false);
+      show('delete-bucket-confirm', true);
+      $('delete-bucket-cancel').focus();
+    });
+    $('delete-bucket-cancel').addEventListener('click', function () {
+      resetDeleteBucketConfirm();
+      $('delete-bucket-start').focus();
+    });
+    $('delete-bucket-confirm-btn').addEventListener('click', confirmDeleteBucket);
+  }
+
+  // ---------------------------------------------------------------- in-flight multipart uploads
+
+  async function loadUploads() {
+    try {
+      var path = state.bucket ? ('/api/uploads?' + qs({ bucket: state.bucket })) : '/api/uploads';
+      var data = await api(path);
+      state.uploads = (data && data.uploads) || [];
+    } catch (e) {
+      state.uploads = [];
+    }
+    renderUploads();
+  }
+
+  function renderUploads() {
+    var body = $('uploads-body');
+    clear(body);
+    var count = state.uploads.length;
+    setText('uploads-count', String(count));
+    show('uploads-table-wrap', count > 0);
+    show('uploads-empty', count === 0);
+    state.uploads.forEach(function (u) {
+      var abortBtn = el('button', {
+        type: 'button',
+        className: 'link-action link-action-sm danger',
+        'aria-label': 'Abort multipart upload ' + u.uploadId + ' for ' + u.key
+      }, 'Abort');
+      abortBtn.addEventListener('click', function () {
+        armConfirm(abortBtn, 'Confirm abort', function () { abortUpload(u.bucket, u.key, u.uploadId); });
+      });
+      var uidShort = u.uploadId && u.uploadId.length > 16 ? (u.uploadId.slice(0, 16) + '\u2026') : (u.uploadId || '—');
+      body.appendChild(el('tr', null,
+        el('td', { className: 'mono nowrap', text: u.bucket }),
+        el('td', { className: 'mono key-cell', text: u.key }),
+        el('td', { className: 'mono nowrap', text: uidShort, title: u.uploadId }),
+        el('td', { className: 'col-opt ts-cell', text: fmtDateTime(u.initiated), title: u.initiated }),
+        el('td', { className: 'num mono', text: String(u.partCount || 0) }),
+        el('td', { className: 'num mono', text: fmtBytes(u.bytes || 0), title: String(u.bytes || 0) + ' bytes' }),
+        el('td', { className: 'actions-cell' }, abortBtn)
+      ));
+    });
+  }
+
+  async function abortUpload(bucket, key, uploadId) {
+    try {
+      await api('/api/uploads?' + qs({ bucket: bucket, key: key, uploadId: uploadId }), { method: 'DELETE' });
+      toast('Aborted multipart upload for ' + key);
+      await loadUploads();
+    } catch (e) {
+      toast('Abort failed: ' + e.message, 'error');
+    }
+  }
+
+  // ---------------------------------------------------------------- live activity log
+
+  function setLogStatus(text, cls) {
+    var status = $('log-status');
+    clear(status);
+    var dotCls = 'dot';
+    if (cls === 'paused') dotCls += ' paused';
+    else if (cls === 'offline') dotCls += ' offline';
+    else dotCls += ' live';
+    status.appendChild(el('span', { className: dotCls, 'aria-hidden': 'true' }));
+    status.appendChild(document.createTextNode(text));
+  }
+
+  function matchesLogFilter(e) {
+    var f = state.logFilter || 'all';
+    if (f === 'all') return true;
+    if (f === 'errors') return e.status >= 400;
+    if (f === 'cors') {
+      return e.method === 'OPTIONS' || e.category === 'cors' || (e.op && e.op.toLowerCase().indexOf('cors') >= 0);
+    }
+    if (f === 'multipart') {
+      return e.category === 'multipart' || (e.op && e.op.toLowerCase().indexOf('multipart') >= 0) || (e.path && (e.path.indexOf('uploadId=') >= 0 || e.path.indexOf('uploads') >= 0));
+    }
+    if (f === 'bucket') {
+      if (state.logBucketFilter) return e.bucket === state.logBucketFilter;
+      return !!e.bucket;
+    }
+    return true;
+  }
+
+  function renderLogBucketOptions() {
+    var sel = $('log-bucket-filter');
+    if (!sel) return;
+    var names = {};
+    state.buckets.forEach(function (b) { if (b.name) names[b.name] = true; });
+    state.logs.forEach(function (e) { if (e.bucket) names[e.bucket] = true; });
+    var sorted = Object.keys(names).sort();
+    var prev = state.logBucketFilter || '';
+    clear(sel);
+    sel.appendChild(el('option', { value: '', text: 'All buckets' }));
+    sorted.forEach(function (name) {
+      sel.appendChild(el('option', { value: name, text: name }));
+    });
+    if (prev && names[prev]) {
+      sel.value = prev;
+    } else {
+      sel.value = '';
+      state.logBucketFilter = '';
+    }
+  }
+
+  function updateLogFilterCount(visible) {
+    var text = visible === state.logs.length
+      ? state.logs.length + ' buffered rows'
+      : visible + ' matching of ' + state.logs.length + ' buffered rows';
+    setText('log-filter-count', text);
+  }
+
+  function pageWindow(current, pageCount) {
+    var items = [];
+    if (pageCount <= 7) {
+      for (var p = 1; p <= pageCount; p++) items.push(p);
+      return items;
+    }
+    items.push(1);
+    var left = Math.max(2, current - 1);
+    var right = Math.min(pageCount - 1, current + 1);
+    if (left > 2) items.push(null);
+    for (var q = left; q <= right; q++) items.push(q);
+    if (right < pageCount - 1) items.push(null);
+    items.push(pageCount);
+    return items;
+  }
+
+  // Shared pager renderer for the Activity log and the Objects table.
+  function renderPager(opts) {
+    var nav = $(opts.navId);
+    if (!nav) return;
+    var host = $(opts.numbersId);
+    if (!opts.visible) {
+      nav.hidden = true;
+      if (host) clear(host);
+      return;
+    }
+    nav.hidden = false;
+    var summary = $(opts.summaryId);
+    var summaryText = 'Showing ' + opts.start + '\u2013' + opts.end + ' of ' + opts.total + ' \u00b7 Page ' + opts.page + ' of ' + opts.pageCount;
+    if (summary && summary.textContent !== summaryText) summary.textContent = summaryText;
+    var prev = $(opts.prevId);
+    var next = $(opts.nextId);
+    if (prev) prev.disabled = opts.page <= 1;
+    if (next) next.disabled = opts.page >= opts.pageCount;
+    if (!host) return;
+    var focusedPage = null;
+    var active = document.activeElement;
+    if (active && host.contains(active)) focusedPage = active.getAttribute('data-page');
+    clear(host);
+    pageWindow(opts.page, opts.pageCount).forEach(function (item) {
+      if (item === null) {
+        host.appendChild(el('span', { className: 'pager-gap', 'aria-hidden': 'true', text: '\u2026' }));
+        return;
+      }
+      var isCurrent = item === opts.page;
+      host.appendChild(el('button', {
+        type: 'button',
+        className: 'btn btn-secondary btn-sm pager-btn',
+        'data-page': String(item),
+        'aria-label': 'Page ' + item + (isCurrent ? ', current page' : ''),
+        'aria-current': isCurrent ? 'page' : null,
+        text: String(item),
+        on: { click: function () { opts.onPage(item); } }
+      }));
+    });
+    if (focusedPage) {
+      var again = host.querySelector('[data-page="' + focusedPage + '"]');
+      if (again) again.focus();
+    }
+  }
+
+  function renderLogPager(filtered) {
+    var pageSize = state.logPageSize || LOG_PAGE_SIZE_DEFAULT;
+    var pageCount = Math.max(1, Math.ceil(filtered / pageSize));
+    var start = (state.logPage - 1) * pageSize;
+    renderPager({
+      navId: 'log-pager',
+      summaryId: 'log-page-summary',
+      prevId: 'log-page-prev',
+      nextId: 'log-page-next',
+      numbersId: 'log-page-numbers',
+      visible: state.logs.length > 0 && filtered > 0,
+      page: state.logPage,
+      pageCount: pageCount,
+      start: start + 1,
+      end: Math.min(filtered, start + pageSize),
+      total: filtered,
+      onPage: setLogPage
+    });
+  }
+
+  function setLogPage(page) {
+    state.logPage = page;
+    renderLogRows();
+    syncRoute('push');
+  }
+
+  function renderObjectPager(total, pageCount, start, pageSize) {
+    renderPager({
+      navId: 'objects-pager',
+      summaryId: 'objects-page-summary',
+      prevId: 'objects-page-prev',
+      nextId: 'objects-page-next',
+      numbersId: 'objects-page-numbers',
+      visible: total > 0,
+      page: state.objectPage,
+      pageCount: pageCount,
+      start: total > 0 ? start + 1 : 0,
+      end: Math.min(total, start + pageSize),
+      total: total,
+      onPage: setObjectPage
+    });
+  }
+
+  function setObjectPage(page) {
+    state.objectPage = page;
+    renderObjects();
+    syncRoute('push');
+  }
+
+  function renderLogRows() {
+    var body = $('log-body');
+    clear(body);
+    var filtered = state.logs.filter(matchesLogFilter);
+    var pageSize = state.logPageSize || LOG_PAGE_SIZE_DEFAULT;
+    var pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+    state.logPage = clamp(state.logPage || 1, 1, pageCount);
+    var start = (state.logPage - 1) * pageSize;
+    filtered.slice(start, start + pageSize).forEach(function (e) {
+      body.appendChild(logRow(e));
+    });
+    if (state.logs.length > 0 && filtered.length === 0) {
+      body.appendChild(el('tr', null,
+        el('td', { colspan: '9', className: 'dim mono', text: 'No buffered log rows match the current filter.' })
+      ));
+    }
+    show('log-empty', state.logs.length === 0);
+    show('log-table-wrap', state.logs.length > 0);
+    updateLogFilterCount(filtered.length);
+    renderLogPager(filtered.length);
+    state.logsRendered = true;
+  }
+
+  function updateLogCounters() {
+    var s = state.stats || {};
+    var errCount = 0;
+    state.logs.forEach(function (e) { if (e.status >= 400) errCount++; });
+    setText('stat-requests', s.requests !== undefined ? String(s.requests) : '0');
+    setText('stat-bytes-in', fmtBytes(s.bytesIn || 0));
+    setText('stat-bytes-out', fmtBytes(s.bytesOut || 0));
+    setText('stat-started', s.startedAt ? fmtDateTime(s.startedAt) : '—');
+    setText('stat-rows', String(state.logs.length));
+    setText('log-tab-count', String(errCount));
+    show('log-tab-count', errCount > 0);
+    show('log-table-wrap', state.logs.length > 0);
+  }
+
+  function logRow(e) {
+    var hasDiag = (e.status === 403 && e.hasDiag && e.requestId);
+    var seq = el('td', { className: 'num mono', text: String(e.seq !== undefined ? e.seq : '') });
+    var time = el('td', { className: 'mono nowrap', text: fmtClock(e.time), title: fmtDateTime(e.time) });
+    var method = el('td', { className: 'mono nowrap', text: e.method || '' });
+    var path = el('td', { className: 'mono log-path', text: e.path || '', title: e.path || '' });
+    var status = el('td', { className: 'num mono ' + statusClass(e.status), text: String(e.status) });
+    var bytes = el('td', { className: 'num mono', text: fmtBytes(e.bytesSent || 0), title: (e.bytesSent || 0) + ' bytes' });
+    var dur = el('td', { className: 'num mono', text: String(e.durationMs !== undefined ? e.durationMs : 0) });
+    var rid = el('td', { className: 'mono log-id', text: e.requestId || '', title: e.requestId || '' });
+    var errChildren = [];
+    if (e.errorCode) errChildren.push(el('span', { className: 'is-error', text: e.errorCode }));
+    else errChildren.push(el('span', { className: 'dim', text: '—' }));
+    if (hasDiag) {
+      errChildren.push(el('button', {
+        type: 'button',
+        className: 'link-action link-action-sm sigv4-inspect-btn',
+        'aria-label': 'Inspect SigV4 diff for request ' + e.requestId,
+        on: { click: function (ev) { ev.stopPropagation(); inspectSigv4(e.requestId); } }
+      }, 'Inspect SigV4'));
+    }
+    var err = el('td', { className: 'mono' }, el('div', { className: 'log-err-cell' }, errChildren));
+    var row = el('tr', { className: hasDiag ? 'is-clickable' : null }, seq, time, method, path, status, bytes, dur, rid, err);
+    if (hasDiag) {
+      row.addEventListener('click', function () { inspectSigv4(e.requestId); });
+    }
+    return row;
+  }
+
+  function announceLogs(n) {
+    state.pendingLogAnnounceCount = (state.pendingLogAnnounceCount || 0) + n;
+    var now = Date.now();
+    if (state.lastLogAnnounceMs && (now - state.lastLogAnnounceMs) < 10000) return;
+    var live = $('log-live');
+    if (live) {
+      var total = state.pendingLogAnnounceCount;
+      live.textContent = total + (total === 1 ? ' new S3 request logged.' : ' new S3 requests logged.');
+    }
+    state.lastLogAnnounceMs = now;
+    state.pendingLogAnnounceCount = 0;
+  }
+
+  function applyLogData(data) {
+    state.logOffline = false;
+    state.stats = {
+      requests: data.requests,
+      bytesIn: data.bytesIn,
+      bytesOut: data.bytesOut,
+      startedAt: data.startedAt,
+      startedAtEpoch: data.startedAtEpoch,
+      ringCapacity: data.ringCapacity
+    };
+    var entries = (data.entries || []).slice().sort(function (a, b) { return a.seq - b.seq; });
+    entries.forEach(function (e) { state.logs.unshift(e); });
+    while (state.logs.length > MAX_LOG_ROWS) state.logs.pop();
+    if (typeof data.latestSeq === 'number' && data.latestSeq > state.logSeq) state.logSeq = data.latestSeq;
+    var filterBefore = state.logBucketFilter;
+    renderLogBucketOptions();
+    var filterCleared = filterBefore !== '' && state.logBucketFilter === '';
+    // Rebuild rows only when the data (or bucket filter) changed; otherwise a 1s poll
+    // would replace pager buttons under keyboard focus for no reason.
+    if (entries.length > 0 || filterCleared || !state.logsRendered) renderLogRows();
+    updateLogCounters();
+    if (entries.length > 0 && !$('panel-logs').hidden) announceLogs(entries.length);
+    if (data.gap) toast('Some log entries were dropped from the ring buffer before this poll.', 'error');
+  }
+
+  async function pollLogs() {
+    if (state.logPaused || state.logInFlight || document.hidden) return;
+    state.logInFlight = true;
+    try {
+      var data = await api('/api/logs?since=' + encodeURIComponent(String(state.logSeq)));
+      if (!state.logPaused) {
+        var restarted = state.stats && typeof data.startedAtEpoch === 'number' && state.stats.startedAtEpoch !== data.startedAtEpoch;
+        if (restarted) {
+          state.logs = [];
+          state.logPage = 1;
+          state.logSeq = 0;
+          state.stats = null;
+          renderLogRows();
+          updateLogCounters();
+          toast('Server restarted — log view refreshed');
+          window.setTimeout(function () { pollLogs(); }, 0);
+          return;
+        }
+        applyLogData(data);
+        setLogStatus('Live · 1s', 'live');
+      }
+    } catch (e) {
+      if (!state.logOffline) {
+        state.logOffline = true;
+        setLogStatus('Offline — retrying…', 'offline');
+      }
+    } finally {
+      state.logInFlight = false;
+    }
+  }
+
+  function startLogPolling() {
+    if (state.logTimer) window.clearInterval(state.logTimer);
+    state.logTimer = window.setInterval(pollLogs, 1000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) pollLogs(); });
+  }
+
+  function initLogs() {
+    $('log-pause').addEventListener('click', function () {
+      state.logPaused = !state.logPaused;
+      var btn = $('log-pause');
+      btn.setAttribute('aria-pressed', state.logPaused ? 'true' : 'false');
+      btn.textContent = state.logPaused ? 'Resume' : 'Pause';
+      if (state.logPaused) setLogStatus('Paused', 'paused');
+      else { setLogStatus('Live · 1s', 'live'); pollLogs(); }
+    });
+    $('log-clear').addEventListener('click', function () {
+      state.logs = [];
+      state.logPage = 1;
+      renderLogRows();
+      updateLogCounters();
+      syncRoute('replace');
+      toast('Cleared the log view — new requests still appear');
+    });
+    var filterBtns = document.querySelectorAll('.log-filter-btn');
+    for (var i = 0; i < filterBtns.length; i++) {
+      filterBtns[i].addEventListener('click', function (ev) {
+        var next = ev.currentTarget.getAttribute('data-log-filter') || 'all';
+        state.logFilter = next;
+        state.logPage = 1;
+        syncLogFilterButtons();
+        renderLogRows();
+        syncRoute('replace');
+      });
+    }
+    var bucketSel = $('log-bucket-filter');
+    if (bucketSel) {
+      bucketSel.addEventListener('change', function (ev) {
+        state.logBucketFilter = ev.currentTarget.value || '';
+        state.logPage = 1;
+        if (state.logBucketFilter) {
+          state.logFilter = 'bucket';
+          syncLogFilterButtons();
+        }
+        renderLogRows();
+        syncRoute('replace');
+      });
+    }
+    var prevPage = $('log-page-prev');
+    if (prevPage) {
+      prevPage.addEventListener('click', function () {
+        if (state.logPage <= 1) return;
+        setLogPage(state.logPage - 1);
+        if (prevPage.disabled) {
+          var next = $('log-page-next');
+          if (next) next.focus();
+        }
+      });
+    }
+    var nextPage = $('log-page-next');
+    if (nextPage) {
+      nextPage.addEventListener('click', function () {
+        if (nextPage.disabled) return;
+        setLogPage(state.logPage + 1);
+        if (nextPage.disabled) {
+          var prev = $('log-page-prev');
+          if (prev) prev.focus();
+        }
+      });
+    }
+    var pageSizeSel = $('log-page-size');
+    if (pageSizeSel) {
+      pageSizeSel.addEventListener('change', function (ev) {
+        var nextSize = parseInt(ev.currentTarget.value, 10);
+        state.logPageSize = LOG_PAGE_SIZES.indexOf(nextSize) >= 0 ? nextSize : LOG_PAGE_SIZE_DEFAULT;
+        state.logPage = 1;
+        renderLogRows();
+        syncRoute('replace');
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- browse & boot
+
+  function initBrowse() {
+    $('toggle-create-bucket').addEventListener('click', function () {
+      var form = $('create-bucket-form');
+      setCreateBucketFormOpen(form.hidden, false);
+    });
+    $('cancel-create-bucket').addEventListener('click', function () {
+      setCreateBucketFormOpen(false, true);
+    });
+    $('create-bucket-form').addEventListener('submit', createBucket);
+
+    $('bucket-search').addEventListener('input', function (ev) {
+      state.bucketSearch = ev.currentTarget.value || '';
+      renderBuckets();
+      syncRoute('replace');
+    });
+    $('bucket-sort').addEventListener('change', function (ev) {
+      var field = ev.currentTarget.value;
+      if (BUCKET_SORT_FIELDS.indexOf(field) < 0) field = 'name';
+      state.bucketSort = field + '-' + BUCKET_SORT_DEFAULT_DIR[field];
+      renderBuckets();
+      syncSortControls();
+      syncRoute('replace');
+    });
+    $('bucket-sort-dir').addEventListener('click', function () {
+      var cur = splitSort(state.bucketSort, BUCKET_SORT_FIELDS, BUCKET_SORT_DEFAULT_DIR, 'name');
+      state.bucketSort = cur.field + '-' + (cur.dir === 'asc' ? 'desc' : 'asc');
+      renderBuckets();
+      syncSortControls();
+      syncRoute('replace');
+    });
+
+    $('object-search').addEventListener('input', function (ev) {
+      state.objectSearch = ev.currentTarget.value || '';
+      state.objectPage = 1;
+      renderObjects();
+      syncRoute('replace');
+    });
+    $('object-search-clear').addEventListener('click', function () {
+      state.objectSearch = '';
+      state.objectPage = 1;
+      $('object-search').value = '';
+      renderObjects();
+      syncRoute('replace');
+      $('object-search').focus();
+    });
+    $('object-sort').addEventListener('change', function (ev) {
+      var field = ev.currentTarget.value;
+      if (OBJECT_SORT_FIELDS.indexOf(field) < 0) field = 'modified';
+      state.objectSort = field + '-' + OBJECT_SORT_DEFAULT_DIR[field];
+      state.objectPage = 1;
+      renderObjects();
+      syncSortControls();
+      syncRoute('replace');
+    });
+    $('object-sort-dir').addEventListener('click', function () {
+      var cur = splitSort(state.objectSort, OBJECT_SORT_FIELDS, OBJECT_SORT_DEFAULT_DIR, 'modified');
+      state.objectSort = cur.field + '-' + (cur.dir === 'asc' ? 'desc' : 'asc');
+      state.objectPage = 1;
+      renderObjects();
+      syncSortControls();
+      syncRoute('replace');
+    });
+
+    $('flat-toggle').addEventListener('change', function (ev) {
+      state.flat = !!ev.currentTarget.checked;
+      state.selectedObject = null;
+      state.selectedObjectEtag = '';
+      state.objectPage = 1;
+      syncRoute('replace');
+      loadObjects();
+    });
+    $('objects-refresh').addEventListener('click', function () {
+      loadObjects();
+      refreshBucketsListOnly();
+    });
+
+    var objectsPrev = $('objects-page-prev');
+    if (objectsPrev) {
+      objectsPrev.addEventListener('click', function () {
+        if (state.objectPage <= 1) return;
+        setObjectPage(state.objectPage - 1);
+        if (objectsPrev.disabled) {
+          var objectsNext = $('objects-page-next');
+          if (objectsNext) objectsNext.focus();
+        }
+      });
+    }
+    var objectsNext = $('objects-page-next');
+    if (objectsNext) {
+      objectsNext.addEventListener('click', function () {
+        if (objectsNext.disabled) return;
+        setObjectPage(state.objectPage + 1);
+        if (objectsNext.disabled) {
+          var back = $('objects-page-prev');
+          if (back) back.focus();
+        }
+      });
+    }
+    var objectsPageSize = $('objects-page-size');
+    if (objectsPageSize) {
+      objectsPageSize.addEventListener('change', function (ev) {
+        var nextSize = parseInt(ev.currentTarget.value, 10);
+        state.objectPageSize = OBJECT_PAGE_SIZES.indexOf(nextSize) >= 0 ? nextSize : OBJECT_PAGE_SIZE_DEFAULT;
+        state.objectPage = 1;
+        renderObjects();
+        syncRoute('replace');
+      });
+    }
+    $('upload-toggle').addEventListener('click', function () {
+      var drawer = $('upload-drawer');
+      setUploadDrawerOpen(drawer.hidden, false);
+    });
+    $('upload-drawer-close').addEventListener('click', function () {
+      setUploadDrawerOpen(false, true);
+    });
+    $('upload-input').addEventListener('change', function (ev) {
+      uploadFiles(ev.currentTarget.files);
+    });
+    $('new-object-form').addEventListener('submit', createTextObject);
+
+    var card = $('browse-content');
+    ['dragenter', 'dragover'].forEach(function (name) {
+      card.addEventListener(name, function (ev) {
+        if (ev.dataTransfer && Array.prototype.indexOf.call(ev.dataTransfer.types || [], 'Files') >= 0) {
+          ev.preventDefault();
+          card.classList.add('is-dragging');
+        }
+      });
+    });
+    card.addEventListener('dragleave', function (ev) {
+      if (ev.target === card) card.classList.remove('is-dragging');
+    });
+    card.addEventListener('drop', function (ev) {
+      card.classList.remove('is-dragging');
+      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+        ev.preventDefault();
+        uploadFiles(ev.dataTransfer.files);
+      }
+    });
+  }
+
+  function finishBoot() {
+    var root = document.documentElement;
+    if (!root.classList.contains('is-booting')) return;
+    root.classList.add('is-boot-done');
+    window.setTimeout(function () {
+      var loader = $('boot-loader');
+      if (loader && loader.parentNode) loader.parentNode.removeChild(loader);
+      root.classList.remove('is-booting');
+      root.classList.remove('is-boot-done');
+    }, 340);
+  }
+
+  async function boot() {
+    try {
+      var route = parseAppRoute();
+      applyInitialRoute(route);
+      initCustomSelects();
+      initTheme();
+      initWorkbench();
+      initTabs();
+      syncRouteControls();
+      initBrowse();
+      initKeys();
+      initSettings();
+      initLogs();
+      renderObjects();
+      renderCorsState();
+      renderUploads();
+      await refreshState(true);
+      await refreshBuckets();
+      if (state.pendingObjectKey && state.bucket && state.pendingObjectBucket === state.bucket) {
+        var pendingKey = state.pendingObjectKey;
+        state.pendingObjectKey = null;
+        await inspectObject(state.bucket, pendingKey);
+      }
+      state.pendingObjectKey = null;
+      state.pendingObjectBucket = null;
+      await pollLogs();
+    } catch (err) {
+      if (window.console && window.console.error) window.console.error('BloodFS console boot error:', err);
+    } finally {
+      state.routeReady = true;
+      syncRoute('replace');
+      startLogPolling();
+      window.addEventListener('popstate', onPopState);
+      finishBoot();
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();"##

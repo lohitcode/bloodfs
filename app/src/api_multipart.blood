@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Multipart upload operations: CreateMultipartUpload, UploadPart, ListParts,
+/// CompleteMultipartUpload, AbortMultipartUpload and ListMultipartUploads.
+namespace bloodfs
+
+fn default_checksum_type(alg: str) -> str {
+    if alg == "SHA1" || alg == "SHA256" { "COMPOSITE".clone() } else { "FULL_OBJECT".clone() }
+}
+
+fn checksum_type_for(alg: str, explicit: str) -> str {
+    if !explicit.is_empty() { return explicit.clone() }
+    default_checksum_type(alg)
+}
+
+fn make_upload_id(req_id: str, now: i64, counter: u64) -> str {
+    let seed: str = "bloodfs-upload:$req_id:$now:$counter"
+    let full: str = core.sha256_hex(std.bytes.of_str(seed))
+    full[0..32].clone()
+}
+
+fn part_checksum_xml(alg: str, value: str) -> str {
+    if alg.is_empty() || value.is_empty() { return "".clone() }
+    if core.checksum_alg_from_name(alg) is .Some(a) {
+        let el: str = core.checksum_xml_element(a)
+        return "<$el>${core.xml_escape(value)}</$el>"
+    }
+    "".clone()
+}
+
+fn find_upload_part(parts: Vec<core.PartMeta>, part_number: u64) -> Option<core.PartMeta> {
+    for p in parts {
+        if p.part_number == part_number { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn op_create_multipart_upload(mut st: ServerState, cfg: Config, req: Req, now: i64, req_id: str) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    if !core.valid_key(req.key.clone(), core.MAX_KEY_BYTES) {
+        return err_resp(core.err_key_too_long(), req)
+    }
+    let alg: str = ""
+    if core.header_get(req.headers, "x-amz-checksum-algorithm") is .Some(v) {
+        if core.checksum_alg_from_name(v.clone()) is .Some(a) {
+            alg = core.checksum_alg_name(a)
+        } else {
+            return err_resp(core.err_invalid_argument("Checksum algorithm provided is unsupported."), req)
+        }
+    }
+    let ctype: str = ""
+    if core.header_get(req.headers, "x-amz-checksum-type") is .Some(v) {
+        let t: str = core.ascii_lower(v.trim())
+        if t == "full_object" {
+            ctype = "FULL_OBJECT".clone()
+        } else if t == "composite" {
+            ctype = "COMPOSITE".clone()
+        } else {
+            return err_resp(core.err_invalid_argument("Checksum type provided is unsupported."), req)
+        }
+    }
+    if !alg.is_empty() && !ctype.is_empty() {
+        if (alg == "SHA1" || alg == "SHA256") && ctype == "FULL_OBJECT" {
+            return err_resp(core.err_invalid_request("Checksum type FULL_OBJECT is not supported for $alg."), req)
+        }
+        if alg == "CRC64NVME" && ctype == "COMPOSITE" {
+            return err_resp(core.err_invalid_request("Checksum type COMPOSITE is not supported for CRC64NVME."), req)
+        }
+    }
+    let user_meta: Vec<core.Pair> = collect_user_meta(req)
+    if user_meta_size(user_meta.clone()) > core.max_metadata_bytes(cfg.profile) {
+        return err_resp(core.err_metadata_too_large(), req)
+    }
+    let up: core.UploadMeta = core.UploadMeta {
+        upload_id: make_upload_id(req_id, now, st.requests),
+        bucket: req.bucket.clone(),
+        key: req.key.clone(),
+        initiated: now,
+        content_type: request_content_type(req),
+        headers: collect_system_headers(req),
+        user_meta,
+        checksum_algorithm: alg.clone(),
+        checksum_type: ctype.clone(),
+        storage_class: request_storage_class(req),
+        parts: [],
+    }
+    let upload_id_value: str = up.upload_id.clone()
+    if !store.create_upload(mut st.store, up) {
+        return err_resp(core.err_internal(), req)
+    }
+    let xml: str = "<InitiateMultipartUploadResult xmlns=\"$S3_XMLNS\"><Bucket>${core.xml_escape(req.bucket.clone())}</Bucket><Key>${core.xml_escape(req.key.clone())}</Key><UploadId>${core.xml_escape(upload_id_value)}</UploadId></InitiateMultipartUploadResult>"
+    let r: Resp = resp_xml(200, xml_doc(xml))
+    if !alg.is_empty() {
+        r.headers.push(hdr("x-amz-checksum-algorithm", alg.clone()))
+    }
+    if !ctype.is_empty() {
+        r.headers.push(hdr("x-amz-checksum-type", ctype.clone()))
+    }
+    r
+}
+
+pub fn op_upload_part(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let upload_id_value: str = core.query_get(req.raw_query, "uploadId") ?? ""
+    let .Some(up) = store.get_upload(st.store, req.bucket.clone(), upload_id_value.clone()) else {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    if up.key != req.key {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    let .Some(pn_raw) = core.query_get(req.raw_query, "partNumber") else {
+        return err_resp(core.err_invalid_argument("Part number must be an integer between 1 and 10000, inclusive"), req)
+    }
+    let part_number: u64 = try { std.num.parse_u64(pn_raw.trim())? } catch { _ => return err_resp(core.err_invalid_argument("Part number must be an integer between 1 and 10000, inclusive"), req) }
+    if part_number < 1 || part_number > core.MAX_PART_NUMBER {
+        return err_resp(core.err_invalid_argument("Part number must be an integer between 1 and 10000, inclusive"), req)
+    }
+    let prof_cs_start: u64 = if cfg.profile_ops { std.perf.now_ns() } else { 0u64 }
+    let (cs_alg, cs_value, cs_err) = validate_payload_checks(req)
+    if cfg.profile_ops {
+        st.prof_checksum_ns = std.perf.now_ns() - prof_cs_start
+    }
+    if cs_err is .Some(e) {
+        return err_resp(e, req)
+    }
+    if !up.checksum_algorithm.is_empty() && !cs_alg.is_empty() && cs_alg != up.checksum_algorithm {
+        return err_resp(core.err_invalid_request("Checksum algorithm $cs_alg does not match the algorithm specified in CreateMultipartUpload (${up.checksum_algorithm})."), req)
+    }
+    let checksums: Vec<core.Pair> = []
+    if !cs_alg.is_empty() {
+        checksums.push(core.Pair { name: cs_alg.clone(), value: cs_value.clone() })
+    }
+    let etag: str = core.md5_hex(body_view(req))
+    let part: core.PartMeta = core.PartMeta { part_number, size: body_view(req).len(), etag: etag.clone(), last_modified: now, checksums }
+    if !store.put_part(mut st.store, req.bucket.clone(), upload_id_value.clone(), part, body_view(req)) {
+        return err_resp(core.err_internal(), req)
+    }
+    let r: Resp = resp_empty(200)
+    r.headers.push(hdr("ETag", core.quote_etag(etag)))
+    if !cs_alg.is_empty() {
+        for h in checksum_value_headers(cs_alg.clone(), cs_value.clone(), "", false) {
+            r.headers.push(h.clone())
+        }
+    }
+    r
+}
+
+pub fn op_list_parts(st: ServerState, req: Req) -> Resp {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let upload_id_value: str = core.query_get(req.raw_query, "uploadId") ?? ""
+    let .Some(up) = store.get_upload(st.store, req.bucket.clone(), upload_id_value.clone()) else {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    if up.key != req.key {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    let .Some(max_parts) = parse_page_size(req.raw_query, "max-parts", 1000) else {
+        return err_resp(core.err_invalid_argument("Argument max-parts must be an integer between 0 and 2147483647"), req)
+    }
+    let marker: u64 = try { std.num.parse_u64((core.query_get(req.raw_query, "part-number-marker") ?? "0").trim())? } catch { _ => return err_resp(core.err_invalid_argument("Invalid part-number-marker"), req) }
+    let selected: Vec<core.PartMeta> = []
+    let truncated: bool = false
+    let next_marker: u64 = marker
+    for p in up.parts {
+        if p.part_number > marker {
+            if selected.len() >= max_parts {
+                truncated = true
+            } else {
+                next_marker = p.part_number
+                selected.push(p.clone())
+            }
+        }
+    }
+    let xml: str = ""
+    xml.push("<ListPartsResult xmlns=\"$S3_XMLNS\">")
+    xml.push("<Bucket>${core.xml_escape(req.bucket.clone())}</Bucket>")
+    xml.push("<Key>${core.xml_escape(req.key.clone())}</Key>")
+    xml.push("<UploadId>${core.xml_escape(upload_id_value.clone())}</UploadId>")
+    xml.push("<PartNumberMarker>$marker</PartNumberMarker>")
+    xml.push("<NextPartNumberMarker>$next_marker</NextPartNumberMarker>")
+    xml.push("<MaxParts>$max_parts</MaxParts>")
+    if truncated { xml.push("<IsTruncated>true</IsTruncated>") } else { xml.push("<IsTruncated>false</IsTruncated>") }
+    if !up.checksum_algorithm.is_empty() {
+        xml.push("<ChecksumAlgorithm>${core.xml_escape(up.checksum_algorithm.clone())}</ChecksumAlgorithm>")
+    }
+    if !up.checksum_type.is_empty() {
+        xml.push("<ChecksumType>${core.xml_escape(up.checksum_type.clone())}</ChecksumType>")
+    }
+    xml.push("<Initiator><ID>$OWNER_ID</ID><DisplayName>$OWNER_ID</DisplayName></Initiator>")
+    xml.push(owner_xml())
+    xml.push("<StorageClass>${core.xml_escape(up.storage_class.clone())}</StorageClass>")
+    for p in selected {
+        xml.push("<Part><PartNumber>${p.part_number}</PartNumber><LastModified>${core.iso8601(p.last_modified)}</LastModified>${etag_xml(p.etag.clone())}<Size>${p.size}</Size>")
+        for cs in p.checksums {
+            xml.push(part_checksum_xml(cs.name.clone(), cs.value.clone()))
+        }
+        xml.push("</Part>")
+    }
+    xml.push("</ListPartsResult>")
+    resp_xml(200, xml_doc(xml))
+}
+
+pub fn op_abort_multipart_upload(mut st: ServerState, req: Req) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let upload_id_value: str = core.query_get(req.raw_query, "uploadId") ?? ""
+    let .Some(up) = store.get_upload(st.store, req.bucket.clone(), upload_id_value.clone()) else {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    if up.key != req.key {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    let _ = store.drop_upload(mut st.store, req.bucket.clone(), upload_id_value)
+    resp_empty(204)
+}
+
+fn xml_part_checksum_value(part_node: core.XmlNode, alg: str) -> str {
+    if alg.is_empty() { return "".clone() }
+    if core.checksum_alg_from_name(alg) is .Some(a) {
+        let el: str = core.checksum_xml_element(a)
+        if core.xml_child_text(part_node, el) is .Some(v) { return v }
+    }
+    "".clone()
+}
+
+pub fn op_complete_multipart_upload(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let upload_id_value: str = core.query_get(req.raw_query, "uploadId") ?? ""
+    let .Some(up) = store.get_upload(st.store, req.bucket.clone(), upload_id_value.clone()) else {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    if up.key != req.key {
+        return err_resp(core.err_no_such_upload(), req)
+    }
+    let text: str = try { std.bytes.to_str(body_view(req))? } catch { _ => return err_resp(core.err_malformed_xml(), req) }
+    let .Some(root) = core.xml_parse(text.trim()) else { return err_resp(core.err_malformed_xml(), req) }
+    if root.name != "CompleteMultipartUpload" { return err_resp(core.err_malformed_xml(), req) }
+    let requested: Vec<core.XmlNode> = core.xml_children(root.clone(), "Part")
+    if requested.len() == 0 { return err_resp(core.err_malformed_xml(), req) }
+
+    let upload_alg: str = up.checksum_algorithm.clone()
+    let chosen: Vec<core.PartMeta> = []
+    let expected_part_cs: Vec<str> = []
+    let prev_number: u64 = 0
+    let bad: Option<core.S3Error> = .None
+    for pn in requested {
+        if bad is .Some(_) { continue }
+        let number: u64 = try { std.num.parse_u64((core.xml_child_text(pn.clone(), "PartNumber") ?? "").trim())? } catch { _ => { bad = .Some(core.err_malformed_xml()); continue } }
+        if number <= prev_number {
+            bad = .Some(core.err_invalid_part_order())
+            continue
+        }
+        let req_etag: str = core.unquote_etag(core.xml_child_text(pn.clone(), "ETag") ?? "")
+        let found: Option<core.PartMeta> = find_upload_part(up.parts.clone(), number)
+        if found is .None {
+            bad = .Some(core.err_invalid_part())
+            continue
+        }
+        let part: core.PartMeta = found ?? up.parts[0].clone()
+        if core.ascii_lower(req_etag.clone()) != core.ascii_lower(part.etag.clone()) {
+            bad = .Some(core.err_invalid_part())
+            continue
+        }
+        // If the XML carries a per-part checksum, record it to verify against the part bytes (and any stored checksum).
+        let xml_cs: str = xml_part_checksum_value(pn.clone(), upload_alg.clone())
+        if !xml_cs.is_empty() {
+            let stored_val: str = core.pair_get(part.checksums.clone(), upload_alg.clone()) ?? ""
+            if !stored_val.is_empty() && stored_val != xml_cs {
+                bad = .Some(core.err_invalid_part())
+                continue
+            }
+        }
+        prev_number = number
+        chosen.push(part.clone())
+        expected_part_cs.push(xml_cs)
+    }
+    if bad is .Some(e) { return err_resp(e, req) }
+    if chosen.len() == 0 { return err_resp(core.err_malformed_xml(), req) }
+    // Non-final parts must be at least 5 MiB.
+    for i in 0..(chosen.len() - 1) {
+        if chosen[i].size < core.MIN_PART_SIZE {
+            return err_resp(core.err_entity_too_small(), req)
+        }
+    }
+    let total: u64 = 0
+    for p in chosen {
+        if p.size > core.MAX_SINGLE_PUT || total > core.MAX_SINGLE_PUT - p.size {
+            return err_resp(core.err_entity_too_large(), req)
+        }
+        total += p.size
+    }
+    if core.header_get(req.headers, "x-amz-mp-object-size") is .Some(v) {
+        let .Some(want) = parse_strict_u64(v.trim()) else {
+            return err_resp(core.err_invalid_request("The provided 'x-amz-mp-object-size' header value is not a valid integer."), req)
+        }
+        if want != total {
+            return err_resp(core.err_invalid_request("The provided 'x-amz-mp-object-size' header value does not match the total size of the upload."), req)
+        }
+    }
+    // Destination preconditions.
+    let existing: Option<core.ObjectMeta> = store.get_object(st.store, req.bucket.clone(), req.key.clone())
+    let exists: bool = existing is .Some(_)
+    let etag_cur: str = ""
+    let lm_cur: i64 = 0
+    if existing is .Some(o) {
+        etag_cur = o.etag.clone()
+        lm_cur = o.last_modified
+    }
+    if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
+        return err_resp(core.err_precondition_failed(), req)
+    }
+    // Stream parts one at a time into a single staging file on disk (peak memory: one part) or,
+    // in memory mode only, into one assembled buffer. Full-object checksums are folded
+    // incrementally while each part is in hand; the multipart ETag reuses each part's stored MD5.
+    let mem_mode: bool = store.is_memory(st.store)
+    let temp_opt: Option<str> = if mem_mode { .None } else { store.object_stream_temp(st.store) }
+    if !mem_mode && temp_opt is .None {
+        return err_resp(core.err_internal(), req)
+    }
+    let assembled: std.bytes.Bytes = if mem_mode { std.bytes.Bytes.with_capacity(total) } else { std.bytes.Bytes.new() }
+    let part_hexes: Vec<str> = []
+    let part_sizes: Vec<u64> = []
+    let part_checksums_out: Vec<core.PartChecksum> = []
+    let alg: str = if core.checksum_alg_from_name(upload_alg.clone()) is .Some(a) { core.checksum_alg_name(a) } else { "".clone() }
+    let ctype_eff: str = if !alg.is_empty() { checksum_type_for(alg.clone(), up.checksum_type.clone()) } else { "".clone() }
+    let full_object: bool = !alg.is_empty() && ctype_eff != "COMPOSITE"
+    let composite_digests: std.bytes.Bytes = std.bytes.Bytes.new()
+    let sha1_state: std.crypto.Sha1 = std.crypto.Sha1.new()
+    let sha256_state: std.crypto.Sha256 = std.crypto.Sha256.new()
+    let crc32_state: u32 = 0u32
+    let crc32c_state: u32 = 0u32
+    let crc64_state: u64 = core.CRC64NVME_INIT
+    let loop_err: Option<core.S3Error> = .None
+    for i in 0..chosen.len() {
+        if loop_err is .Some(_) { break }
+        let p: core.PartMeta = chosen[i].clone()
+        let xml_cs: str = expected_part_cs[i].clone()
+        let .Some(pbytes) = store.read_part_bytes(st.store, req.bucket.clone(), upload_id_value.clone(), p.part_number) else {
+            loop_err = .Some(core.err_internal())
+            break
+        }
+        if !alg.is_empty() && core.checksum_alg_from_name(alg.clone()) is .Some(a) {
+            let pc_b64: str = core.checksum_base64(a, pbytes.view_of())
+            if !xml_cs.is_empty() && pc_b64 != xml_cs {
+                loop_err = .Some(core.err_invalid_part())
+                break
+            }
+            part_checksums_out.push(core.PartChecksum { part_number: p.part_number, alg: alg.clone(), value: pc_b64.clone() })
+            if ctype_eff == "COMPOSITE" {
+                if core.base64_decode(pc_b64) is .Some(raw) {
+                    composite_digests.push_bytes(raw.view_of())
+                }
+            }
+        }
+        if full_object {
+            if alg == "CRC32" { crc32_state = core.crc32_from(crc32_state, pbytes.view_of()) }
+            else if alg == "CRC32C" { crc32c_state = core.crc32c_from(crc32c_state, pbytes.view_of()) }
+            else if alg == "CRC64NVME" { crc64_state = core.crc64nvme_update(mut crc64_state, pbytes.view_of()) }
+            else if alg == "SHA1" { sha1_state.update(pbytes.view_of()) }
+            else if alg == "SHA256" { sha256_state.update(pbytes.view_of()) }
+        }
+        if temp_opt is .Some(temp_path) {
+            if !store.append_object_temp(st.store, temp_path.clone(), pbytes.view_of()) {
+                loop_err = .Some(core.err_internal())
+                break
+            }
+        } else {
+            assembled.push_bytes(pbytes.view_of())
+        }
+        part_hexes.push(p.etag.clone())
+        part_sizes.push(pbytes.len())
+    }
+    if loop_err is .Some(e) {
+        if temp_opt is .Some(temp_path) {
+            store.abort_object_temp(st.store, temp_path)
+        }
+        return err_resp(e, req)
+    }
+    let etag: str = core.multipart_etag(part_hexes)
+    let checksums: Vec<core.Pair> = []
+    let checksum_type: str = ""
+    if !alg.is_empty() && core.checksum_alg_from_name(alg.clone()) is .Some(a) {
+        if ctype_eff == "COMPOSITE" {
+            let base: str = core.checksum_base64(a, composite_digests.view_of())
+            checksums.push(core.Pair { name: alg.clone(), value: "${base}-${part_sizes.len()}" })
+            checksum_type = "COMPOSITE".clone()
+        } else {
+            let value: str = if alg == "CRC32" {
+                core.crc32_u32_base64(crc32_state)
+            } else if alg == "CRC32C" {
+                core.crc32c_u32_base64(crc32c_state)
+            } else if alg == "CRC64NVME" {
+                core.crc64nvme_u64_base64(core.crc64nvme_finish(crc64_state))
+            } else if alg == "SHA1" {
+                let digest: [u8; 20] = sha1_state.finish()
+                core.base64_encode(digest)
+            } else if alg == "SHA256" {
+                let digest: [u8; 32] = sha256_state.finish()
+                core.base64_encode(digest)
+            } else {
+                "".clone()
+            }
+            checksums.push(core.Pair { name: alg.clone(), value })
+            checksum_type = "FULL_OBJECT".clone()
+        }
+    }
+    let meta: core.ObjectMeta = core.ObjectMeta {
+        bucket: req.bucket.clone(),
+        key: req.key.clone(),
+        size: total,
+        etag: etag.clone(),
+        content_type: up.content_type.clone(),
+        last_modified: now,
+        headers: up.headers.clone(),
+        user_meta: up.user_meta.clone(),
+        checksums: checksums.clone(),
+        checksum_type: checksum_type.clone(),
+        storage_class: up.storage_class.clone(),
+        part_count: part_sizes.len(),
+        part_sizes,
+        part_checksums: part_checksums_out,
+    }
+    if temp_opt is .Some(temp_path) {
+        if !store.commit_object_temp(st.store, temp_path.clone(), req.bucket.clone(), req.key.clone()) {
+            return err_resp(core.err_internal(), req)
+        }
+        if !store.put_object_metadata(mut st.store, req.bucket.clone(), meta) {
+            return err_resp(core.err_internal(), req)
+        }
+    } else {
+        let final_bytes: Vec<u8> = std.bytes.Bytes.into_vec(move assembled)
+        if !store.put_object(mut st.store, req.bucket.clone(), meta, final_bytes.view_of()) {
+            return err_resp(core.err_internal(), req)
+        }
+    }
+    let _ = store.drop_upload(mut st.store, req.bucket.clone(), upload_id_value.clone())
+    let location: str = if !cfg.public_endpoint.is_empty() {
+        let scheme: str = public_endpoint_scheme(cfg.public_endpoint.clone())
+        let auth: str = public_endpoint_authority(cfg.public_endpoint.clone())
+        "$scheme://$auth/${core.percent_encode(req.bucket.clone(), true)}/${core.percent_encode(req.key.clone(), false)}"
+    } else {
+        let host: str = core.header_get(req.headers, "host") ?? "localhost"
+        "http://$host/${core.percent_encode(req.bucket.clone(), true)}/${core.percent_encode(req.key.clone(), false)}"
+    }
+    let xml: str = ""
+    xml.push("<CompleteMultipartUploadResult xmlns=\"$S3_XMLNS\">")
+    xml.push("<Location>${core.xml_escape(location)}</Location>")
+    xml.push("<Bucket>${core.xml_escape(req.bucket.clone())}</Bucket>")
+    xml.push("<Key>${core.xml_escape(req.key.clone())}</Key>")
+    xml.push(etag_xml(etag.clone()))
+    if checksums.len() > 0 {
+        xml.push(part_checksum_xml(checksums[0].name.clone(), checksums[0].value.clone()))
+        xml.push("<ChecksumType>${core.xml_escape(checksum_type.clone())}</ChecksumType>")
+    }
+    xml.push("</CompleteMultipartUploadResult>")
+    resp_xml(200, xml_doc(xml))
+}
+
+pub fn op_list_multipart_uploads(st: ServerState, req: Req) -> Resp {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let prefix: str = core.query_get(req.raw_query, "prefix") ?? ""
+    let key_marker: str = core.query_get(req.raw_query, "key-marker") ?? ""
+    let upload_marker: str = core.query_get(req.raw_query, "upload-id-marker") ?? ""
+    let .Some(max_uploads) = parse_page_size(req.raw_query, "max-uploads", 1000) else {
+        return err_resp(core.err_invalid_argument("Argument max-uploads must be an integer between 0 and 2147483647"), req)
+    }
+    let all: Vec<core.UploadMeta> = store.list_uploads(st.store, req.bucket.clone())
+    // Sort by (key, upload_id).
+    let order: Vec<(str, str)> = []
+    for u in all {
+        if u.key.starts_with(prefix.clone()) {
+            order.push((u.key.clone(), u.upload_id.clone()))
+        }
+    }
+    order.sort()
+    let eligible: Vec<(str, str)> = []
+    for pair in order {
+        let (k, id) = pair
+        let after: bool = if key_marker.is_empty() {
+            true
+        } else if k > key_marker {
+            true
+        } else if k == key_marker {
+            !upload_marker.is_empty() && id > upload_marker
+        } else {
+            false
+        }
+        if after { eligible.push((k.clone(), id.clone())) }
+    }
+    let take: u64 = if eligible.len() < max_uploads { eligible.len() } else { max_uploads }
+    let truncated: bool = eligible.len() > take
+    let last: Option<(str, str)> = if take > 0 { .Some(eligible[take - 1].clone()) } else { .None }
+    let xml: str = ""
+    xml.push("<ListMultipartUploadsResult xmlns=\"$S3_XMLNS\">")
+    xml.push("<Bucket>${core.xml_escape(req.bucket.clone())}</Bucket>")
+    xml.push("<KeyMarker>${core.xml_escape(key_marker.clone())}</KeyMarker>")
+    xml.push("<UploadIdMarker>${core.xml_escape(upload_marker.clone())}</UploadIdMarker>")
+    if truncated {
+        if last is .Some(l) {
+            xml.push("<NextKeyMarker>${core.xml_escape(l.0.clone())}</NextKeyMarker>")
+            xml.push("<NextUploadIdMarker>${core.xml_escape(l.1.clone())}</NextUploadIdMarker>")
+        }
+    }
+    xml.push("<MaxUploads>$max_uploads</MaxUploads>")
+    if truncated { xml.push("<IsTruncated>true</IsTruncated>") } else { xml.push("<IsTruncated>false</IsTruncated>") }
+    if !prefix.is_empty() { xml.push("<Prefix>${core.xml_escape(prefix.clone())}</Prefix>") }
+    for i in 0..take {
+        let (k, id) = eligible[i]
+        if store.get_upload(st.store, req.bucket.clone(), id.clone()) is .Some(u) {
+            xml.push("<Upload><Key>${core.xml_escape(k.clone())}</Key><UploadId>${core.xml_escape(id.clone())}</UploadId>")
+            xml.push("<Initiator><ID>$OWNER_ID</ID><DisplayName>$OWNER_ID</DisplayName></Initiator>")
+            xml.push(owner_xml())
+            xml.push("<StorageClass>${core.xml_escape(u.storage_class.clone())}</StorageClass>")
+            xml.push("<Initiated>${core.iso8601(u.initiated)}</Initiated>")
+            if !u.checksum_algorithm.is_empty() {
+                xml.push("<ChecksumAlgorithm>${core.xml_escape(u.checksum_algorithm.clone())}</ChecksumAlgorithm>")
+                xml.push("<ChecksumType>${core.xml_escape(checksum_type_for(u.checksum_algorithm.clone(), u.checksum_type.clone()))}</ChecksumType>")
+            }
+            xml.push("</Upload>")
+        }
+    }
+    xml.push("</ListMultipartUploadsResult>")
+    resp_xml(200, xml_doc(xml))
+}

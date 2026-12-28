@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Response value and HTTP/1.1 wire writer for the S3 data plane.
+namespace bloodfs
+
+pub struct Resp {
+    pub status: u16
+    pub headers: Vec<core.Header>
+    pub body: Vec<u8>
+}
+
+pub fn hdr(name: str, value: str) -> core.Header {
+    core.Header { name: name.clone(), value: value.clone() }
+}
+
+pub fn resp_empty(status: u16) -> Resp {
+    Resp { status, headers: [], body: [] }
+}
+
+pub fn resp_bytes(status: u16, content_type: str, move body: Vec<u8>) -> Resp {
+    let headers: Vec<core.Header> = []
+    if !content_type.is_empty() {
+        headers.push(hdr("Content-Type", content_type))
+    }
+    Resp { status, headers, body }
+}
+
+priv fn resp_text(status: u16, text: str) -> Resp {
+    resp_bytes(status, "text/plain; charset=utf-8", std.bytes.of_str(text))
+}
+
+pub fn resp_xml(status: u16, xml: str) -> Resp {
+    resp_bytes(status, "application/xml", std.bytes.of_str(xml))
+}
+
+pub fn resp_json(status: u16, json: str) -> Resp {
+    resp_bytes(status, "application/json", std.bytes.of_str(json))
+}
+
+pub fn resp_error(err: core.S3Error, resource: str, request_id: str) -> Resp {
+    if err.status == 304 {
+        return resp_empty(304)
+    }
+    resp_xml(err.status, core.error_xml(err, resource, request_id))
+}
+
+pub fn resp_with_header(move r: Resp, name: str, value: str) -> Resp {
+    r.headers.push(hdr(name, value))
+    r
+}
+
+pub fn resp_with_headers(move r: Resp, extra: Vec<core.Header>) -> Resp {
+    for h in extra {
+        r.headers.push(h.clone())
+    }
+    r
+}
+
+fn bodyless(status: u16) -> bool {
+    status == 204 || status == 304 || (status >= 100 && status < 200)
+}
+
+/// Writes the complete HTTP/1.1 response into `tx` (the pkg/http handler buffer). HEAD responses
+/// keep `Content-Length` but omit the body. 204/304/1xx carry no body and no Content-Length.
+pub fn write_response(mut tx: std.bytes.Bytes, r: Resp, date: [u8], close: bool, is_head: bool, request_id: str) {
+    // Reserve the full response size up front on an empty tx buffer. The pkg/http reactor hands
+    // back a buffer with no capacity for a fresh connection; growing it via repeated pushes would
+    // double to 16 MiB for an 8 MiB body (pinning ~2x per concurrent response). Allocating the
+    // exact upper bound once keeps per-connection large-response memory at ~1x.
+    let empty_resp: bool = bodyless(r.status)
+    let body_size: u64 = if is_head || empty_resp { 0u64 } else { r.body.len() }
+    let needed: u64 = 256u64 + date.len + body_size
+    for i in 0..r.headers.len() {
+        let h: core.Header = r.headers[i]
+        needed += h.name.len + h.value.len + 8u64
+    }
+    if tx.len() == 0 && needed > tx.cap() {
+        tx = std.bytes.Bytes.with_capacity(needed)
+    }
+    tx.push_str("HTTP/1.1 ${r.status} ${status_reason(r.status)}\r\n")
+    tx.push_str("Server: bloodfs\r\n")
+    tx.push_str("x-amz-request-id: $request_id\r\n")
+    tx.push_str("x-amz-id-2: $request_id\r\n")
+    tx.push_bytes(date)
+    let explicit_head_cl: str = ""
+    for h in r.headers {
+        if !is_valid_header_name(h.name.clone()) { continue }
+        let lower: str = core.ascii_lower(h.name.clone())
+        if lower == "content-length" {
+            if is_head && r.body.len() == 0 {
+                explicit_head_cl = strip_crlf(h.value.clone())
+            }
+            continue
+        }
+        let managed: bool = lower == "connection" || lower == "date" || lower == "server" || lower == "x-amz-request-id" || lower == "x-amz-id-2"
+        if !managed {
+            tx.push_str("${h.name}: ${strip_crlf(h.value.clone())}\r\n")
+        }
+    }
+    let empty_body: bool = bodyless(r.status)
+    if !empty_body {
+        if is_head && r.body.len() == 0 && !explicit_head_cl.is_empty() {
+            tx.push_str("Content-Length: $explicit_head_cl\r\n")
+        } else {
+            tx.push_str("Content-Length: ${r.body.len()}\r\n")
+        }
+    }
+    if close {
+        tx.push_str("Connection: close\r\n")
+    }
+    tx.push_str("\r\n")
+    if !is_head && !empty_body && r.body.len() > 0 {
+        tx.push_bytes(r.body.view_of())
+    }
+}

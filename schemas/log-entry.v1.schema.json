@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/lohitcode/bloodfs/schemas/log-entry.v1.schema.json",
+  "title": "bloodfs.log/v1 request entry",
+  "description": "One line of `--log-format json` output for a request, and one entry of the in-memory log ring. Request paths never include query strings; credentials and signatures are never logged.",
+  "type": "object",
+  "required": ["seq", "time", "requestId", "method", "path", "status", "bytesSent", "durationMs", "errorCode"],
+  "properties": {
+    "seq": { "type": "integer", "minimum": 0 },
+    "time": { "type": "string", "format": "date-time" },
+    "requestId": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+    "method": { "type": "string" },
+    "path": { "type": "string" },
+    "status": { "type": "integer", "minimum": 100, "maximum": 599 },
+    "bytesSent": { "type": "integer", "minimum": 0 },
+    "durationMs": { "type": "integer", "minimum": 0 },
+    "errorCode": { "type": "string" }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 BloodFS contributors
+#
+# Local-only demo stack: builds BloodFS from this repository's Dockerfile and runs
+# one S3 smoke-flow app per language (Go, Python, JavaScript, Java, Rust, C++) using
+# each language's official AWS SDK. Every build and dependency install happens in
+# Docker — nothing is compiled or installed on the host.
+#
+#   docker compose -f examples/sdk/docker-compose.yml up -d --build bloodfs
+#   ./examples/sdk/run-demos.sh
+#   docker compose -f examples/sdk/docker-compose.yml down
+#
+# API: http://127.0.0.1:9000  ·  Web UI: http://127.0.0.1:9001
+
+name: bloodfs-sdk-demos
+
+x-sdk-env: &sdk-env
+  BLOODFS_ENDPOINT: http://bloodfs:9000
+  AWS_ACCESS_KEY_ID: bloodfs
+  AWS_SECRET_ACCESS_KEY: bloodfs-dev-secret
+  AWS_REGION: us-east-1
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_EC2_METADATA_DISABLED: "true"
+
+services:
+  bloodfs:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: bloodfs:local
+    ports:
+      - "127.0.0.1:9000:9000"   # S3 / R2 API
+      - "127.0.0.1:9001:9001"   # Web UI
+    environment:
+      BLOODFS_PROFILE: s3
+      BLOODFS_ACCESS_KEY: bloodfs
+      BLOODFS_SECRET_KEY: bloodfs-dev-secret
+    volumes:
+      - bloodfs-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+    restart: unless-stopped
+
+  sdk-go:
+    build:
+      context: ./go
+    image: bloodfs-sdk-demo:go
+    environment: *sdk-env
+    depends_on:
+      - bloodfs
+    restart: "no"
+
+  sdk-python:
+    build:
+      context: ./python
+    image: bloodfs-sdk-demo:python
+    environment: *sdk-env
+    depends_on:
+      - bloodfs
+    restart: "no"
+
+  sdk-js:
+    build:
+      context: ./js
+    image: bloodfs-sdk-demo:js
+    environment: *sdk-env
+    depends_on:
+      - bloodfs
+    restart: "no"
+
+  sdk-java:
+    build:
+      context: ./java
+    image: bloodfs-sdk-demo:java
+    environment: *sdk-env
+    depends_on:
+      - bloodfs
+    restart: "no"
+
+  sdk-rust:
+    build:
+      context: ./rust
+    image: bloodfs-sdk-demo:rust
+    environment: *sdk-env
+    depends_on:
+      - bloodfs
+    restart: "no"
+
+  sdk-cpp:
+    build:
+      context: ./cpp
+    image: bloodfs-sdk-demo:cpp
+    environment: *sdk-env
+    depends_on:
+      - bloodfs
+    restart: "no"
+
+volumes:
+  bloodfs-data:

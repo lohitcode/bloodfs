@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+// BloodFS binary: CLI, configuration, S3 API layer and wiring.
+Package {
+    name: "bloodfs"
+    version: "0.1.0"
+    entry: "bloodfs.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env, .Tty]
+    deps: [
+        Dep { name: "core" }
+        Dep { name: "store", caps: [.Fs, .Clock] }
+        Dep { name: "platform", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

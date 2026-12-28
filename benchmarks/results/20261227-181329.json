@@ -1,0 +1,2546 @@
+{
+  "schema": 1,
+  "harness_version": "1.0.0",
+  "suite": "quick",
+  "started_at": "2026-12-27T18:13:29Z",
+  "finished_at": "2026-12-27T18:15:34Z",
+  "duration_s": 124.9,
+  "host": {
+    "hostname": "lohits-MacBook-Pro.local",
+    "platform": "macOS-27.3-arm64-arm-64bit-Mach-O",
+    "system": "Darwin",
+    "release": "27.3.0",
+    "machine": "arm64",
+    "python": "3.15.2",
+    "cpu_count": 8,
+    "macos_version": "27.3",
+    "macos_build": "26C62",
+    "cpu_brand": "Apple M1 Pro",
+    "hw_ncpu": "8",
+    "hw_memsize": "17179869184",
+    "memory_bytes": 17179869184,
+    "logical_cpus": 8,
+    "uname": "Darwin 27.3.0 arm64"
+  },
+  "docker": {
+    "Name": "docker-desktop",
+    "OperatingSystem": "Docker Desktop",
+    "OSType": "linux",
+    "ServerVersion": "29.10.2",
+    "Architecture": "aarch64",
+    "NCPU": 6,
+    "MemTotal": 8319963136,
+    "Driver": "overlayfs",
+    "CgroupVersion": "2",
+    "CgroupDriver": "cgroupfs",
+    "client_version": "29.10.2",
+    "server_version": "29.10.2",
+    "server_os": "linux",
+    "server_arch": "arm64",
+    "desktop_version": "Docker Engine - Community",
+    "context": "desktop-linux"
+  },
+  "aws_cli": "aws-cli/2.40.3 Python/3.15.2 Darwin/27.3.0 source/arm64",
+  "config": {
+    "cpus": "2",
+    "memory": "1g",
+    "bloodfs_port": 19000,
+    "local_s3_port": 19001,
+    "bloodfs_mode": "docker",
+    "local_s3_mode": "docker",
+    "bloodfs_image": "bloodfs:dev",
+    "local_s3_image": "ghcr.io/shyim/local-s3:latest",
+    "bloodfs_binary": null,
+    "local_s3_binary": null,
+    "bucket": "bench",
+    "access_key": "benchkey",
+    "region": "us-east-1",
+    "cors_origin": "http://localhost:3000",
+    "startup_runs": 5,
+    "idle_seconds": 5.0,
+    "sampler": "docker stats --no-stream back-to-back (~1.5-2 s per sample); /proc readouts are supplementary only",
+    "aws_checksum_env": "AWS_REQUEST_CHECKSUM_CALCULATION=when_required"
+  },
+  "plan": {
+    "suite": "quick",
+    "repeats": 1,
+    "small": {
+      "size": 1024,
+      "concurrency": [
+        1,
+        8,
+        32
+      ],
+      "ops_per_thread": {
+        "1": 300,
+        "8": 150,
+        "32": 80
+      },
+      "warmup_per_thread": {
+        "1": 20,
+        "8": 10,
+        "32": 5
+      }
+    },
+    "large": {
+      "size": 8388608,
+      "concurrency": [
+        1,
+        8,
+        32
+      ],
+      "ops_per_thread": {
+        "1": 12,
+        "8": 4,
+        "32": 2
+      },
+      "warmup_per_thread": {
+        "1": 1,
+        "8": 1,
+        "32": 1
+      }
+    },
+    "xl": null,
+    "list": {
+      "keys": 1000,
+      "concurrency": [
+        1,
+        8
+      ],
+      "ops_per_thread": {
+        "1": 30,
+        "8": 4,
+        "32": 1
+      },
+      "warmup_per_thread": {
+        "1": 2,
+        "8": 1,
+        "32": 0
+      }
+    },
+    "multipart": {
+      "parts": 3,
+      "part_size": 5242880,
+      "objects": 4
+    },
+    "delete": {
+      "concurrency": [
+        8
+      ],
+      "keys_per_run": 1000
+    },
+    "seed": {
+      "threads": 16,
+      "list_keys": 1000,
+      "delete_keys": 1000
+    },
+    "caps": {
+      "small": 4.0,
+      "large": 8.0,
+      "xl": 8.0,
+      "list": 4.0,
+      "mpu": 10.0,
+      "delete": 8.0
+    }
+  },
+  "targets": {
+    "bloodfs": {
+      "label": "BloodFS",
+      "kind": "bloodfs",
+      "run_mode": "docker",
+      "image_requested": "bloodfs:dev",
+      "binary": null,
+      "endpoint": "http://127.0.0.1:19000",
+      "access_key": "benchkey",
+      "region": "us-east-1",
+      "limits": {
+        "cpus": "2",
+        "memory": "1g"
+      },
+      "image": {
+        "ref": "bloodfs:dev",
+        "id": "sha256:182e127b92ed21617ac1f9c62fa35236677e381a7f31504f65f9e854ce94d16e",
+        "digest": "bloodfs@sha256:182e127b92ed21617ac1f9c62fa35236677e381a7f31504f65f9e854ce94d16e",
+        "repo_digests": [
+          "bloodfs@sha256:182e127b92ed21617ac1f9c62fa35236677e381a7f31504f65f9e854ce94d16e"
+        ],
+        "created": "2026-12-27T18:07:21.234576052Z",
+        "size_bytes": 50276091,
+        "size_human": null,
+        "compressed_bytes": 9910000,
+        "compressed_source": "docker images --tree (local content size, human-rounded)",
+        "architecture": "arm64",
+        "os": "linux",
+        "version": "0.1.0",
+        "revision": null,
+        "license": "Apache-2.0",
+        "source": "https://github.com/lohitcode/bloodfs",
+        "size_table": "50.3MB"
+      },
+      "version_string": null,
+      "startup": {
+        "runs_ms": [
+          267.2,
+          171.4,
+          255.38,
+          184.63,
+          168.47
+        ],
+        "median_ms": 184.63,
+        "min_ms": 168.47,
+        "max_ms": 267.2,
+        "runs": 5,
+        "method": "time from `docker run -d` invocation to first HTTP 200 on signed GET / (ListBuckets), polled every 10 ms; fresh empty data dir mounted at /data for every run; process exit detected within 1 s"
+      },
+      "instance": {
+        "mode": "docker",
+        "image": "bloodfs:dev",
+        "container": "bloodfs-bench",
+        "env_keys": [
+          "BLOODFS_ACCESS_KEY",
+          "BLOODFS_BUCKETS",
+          "BLOODFS_DATA_DIR",
+          "BLOODFS_HOST",
+          "BLOODFS_LOG_FORMAT",
+          "BLOODFS_PORT",
+          "BLOODFS_SECRET_KEY",
+          "BLOODFS_UI",
+          "BLOODFS_UI_PORT"
+        ],
+        "limits": {
+          "cpus": "2",
+          "memory": "1g"
+        }
+      },
+      "static": {
+        "idle_vm_rss_bytes": null,
+        "idle_vm_hwm_bytes": null,
+        "idle_docker_stats": {
+          "mem_usage_raw": "1.898MiB / 1GiB",
+          "mem_bytes": 1990197,
+          "limit_bytes": 1073741824,
+          "mem_perc": "0.19%",
+          "cpu_pct": 0.02,
+          "pids": 3,
+          "net_io": "2.04kB / 981B",
+          "block_io": "0B / 0B",
+          "raw": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.02%",
+            "Container": "bloodfs-bench",
+            "ID": "dfdac018d1bd",
+            "MemPerc": "0.19%",
+            "MemUsage": "1.898MiB / 1GiB",
+            "Name": "bloodfs-bench",
+            "NetIO": "2.04kB / 981B",
+            "PIDs": "3"
+          }
+        },
+        "idle_cpu_pct_cgroup_2s": null,
+        "ui_probe": {
+          "path": "/_ui",
+          "http_status": 403,
+          "bytes": 175,
+          "content_type": "application/xml",
+          "present": false
+        },
+        "health_probe": {
+          "path": "/_healthz",
+          "http_status": 403,
+          "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <Error><Code>AccessDe",
+          "present": false
+        }
+      },
+      "features": {
+        "list_buckets": {
+          "status": "pass",
+          "detail": "HTTP 200; buckets=['bench']"
+        },
+        "create_head_delete_bucket": {
+          "status": "pass",
+          "detail": "PUT -> 200, HEAD -> 200, DELETE -> 204, HEAD after delete -> 404"
+        },
+        "aws_cli_cp_1kib": {
+          "status": "pass",
+          "detail": "upload rc=0, download rc=0, content match=True"
+        },
+        "aws_cli_cp_9mib": {
+          "status": "pass",
+          "detail": "upload rc=0, download rc=0, content match=True"
+        },
+        "aws_cli_ls": {
+          "status": "pass",
+          "detail": "rc=0, lists cli-big9m.bin=True"
+        },
+        "aws_cli_rm": {
+          "status": "pass",
+          "detail": "rc=0, HEAD after rm -> HTTP 404"
+        },
+        "aws_cli_default_checksums": {
+          "status": "pass",
+          "detail": "CLI default checksum mode (no AWS_REQUEST_CHECKSUM_CALCULATION): upload rc=0, download rc=0, content match=True"
+        },
+        "presigned_get_url": {
+          "status": "pass",
+          "detail": "anonymous GET of presigned URL (X-Amz-Expires=300) -> HTTP 200, 94 B, body matches=True"
+        },
+        "auth_rejects_bad_signature": {
+          "status": "pass",
+          "detail": "GET / with wrong secret -> HTTP 403 (SignatureDoesNotMatch) (expected 403)"
+        },
+        "cors_preflight": {
+          "status": "pass",
+          "detail": "bucket-level CORS API: PutBucketCors -> HTTP 200; unsigned OPTIONS preflight -> HTTP 200 (ACAO=http://localhost:3000, ACAM=GET, PUT)"
+        },
+        "conditional_put_if_none_match": {
+          "status": "pass",
+          "detail": "PUT new -> 200; If-None-Match:* on existing -> 412; PUT If-None-Match:* on fresh key -> 200 (expected 200)"
+        },
+        "virtual_host_addressing": {
+          "status": "pass",
+          "detail": "GET /features/presign.bin with Host: bench.localhost:19000 -> HTTP 200"
+        },
+        "r2_profile_region_auto": {
+          "status": "pass",
+          "detail": "s3-profile main instance signed with region=auto -> HTTP 400; r2 profile (throwaway container, BLOODFS_PROFILE=r2, credentials in region=auto): ListBuckets 200, PutObject 200, GetObject 200 (body matches), GetBucketLocation 200 ('auto')"
+        },
+        "list_v2_delimiter_pagination": {
+          "status": "pass",
+          "detail": "3 page(s) at max-keys=2: keys=['features/pfx/a.txt', 'features/pfx/c.txt'], common prefixes=['features/pfx/a/', 'features/pfx/b/', 'features/pfx/d/']"
+        },
+        "multipart_etag_format": {
+          "status": "pass",
+          "detail": "3 x 5 MiB parts; ETag \"b2add96cc9702bbf4efb0ccdfc6b7747-3\" (expected md5(concat(part-md5))-3 = 'b2add96cc9702bbf4efb0ccdfc6b7747-3'); GET size 15728640 B (expected 15728640)"
+        },
+        "range_get": {
+          "status": "pass",
+          "detail": "Range: bytes=10-19 -> HTTP 206, 10 B, Content-Range=bytes 10-19/100, body matches=True"
+        },
+        "delete_objects": {
+          "status": "pass",
+          "detail": "POST ?delete -> HTTP 200, deleted=['features/del/1.bin', 'features/del/2.bin', 'features/del/3.bin'], errors=0, HEAD after -> [404, 404, 404]"
+        },
+        "copy_object": {
+          "status": "pass",
+          "detail": "CopyObject (x-amz-copy-source=/bench/features/presign.bin) -> HTTP 200, CopyObjectResult=yes; destination GET -> HTTP 200, body matches=True"
+        },
+        "health_endpoint": {
+          "status": "fail",
+          "detail": "GET /_healthz -> HTTP 403 '<?xml version=\"1.0\" encoding=\"UTF-8\"?> <Error><Code>AccessDe'; BloodFS deliberately has no health endpoint on the S3 port (no proprietary endpoints invariant): use a signed ListBuckets/HeadBucket, the web console on 9001, or `bloodfs doctor`"
+        },
+        "web_ui": {
+          "status": "pass",
+          "detail": "GET http://127.0.0.1:19001/ (BloodFS dedicated console port; API port 19000 stays S3-only) -> HTTP 200, 25176 B, content-type=text/html; charset=utf-8"
+        }
+      },
+      "load": {
+        "small_put_1k_c1": {
+          "ops": 300,
+          "ok": 300,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.8371,
+          "ops_per_s": 163.3,
+          "mib_per_s": 0.159,
+          "latency_ms": {
+            "p50": 5.358,
+            "p95": 11.21,
+            "p99": 13.13,
+            "mean": 6.117,
+            "max": 20.419
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 300,
+          "key": "small_put_1k_c1",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 1,
+          "bytes_per_op": 1024,
+          "warmup_ops": 20,
+          "target_ops": 300,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 300,
+              "ok": 300,
+              "errors": 0,
+              "duration_s": 1.8371,
+              "ops_per_s": 163.3,
+              "mib_per_s": 0.159,
+              "latency_ms": {
+                "p50": 5.358,
+                "p95": 11.21,
+                "p99": 13.13,
+                "mean": 6.117,
+                "max": 20.419
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 10957619,
+          "rss_median_bytes": 10957619,
+          "cpu_max_pct": 22.44,
+          "cpu_median_pct": 22.44,
+          "resource_samples": 1
+        },
+        "small_put_1k_c8": {
+          "ops": 948,
+          "ok": 948,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 4.0314,
+          "ops_per_s": 235.15,
+          "mib_per_s": 0.23,
+          "latency_ms": {
+            "p50": 28.638,
+            "p95": 60.998,
+            "p99": 94.135,
+            "mean": 33.888,
+            "max": 178.33
+          },
+          "time_capped": true,
+          "min_ok_per_thread": 71,
+          "key": "small_put_1k_c8",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 8,
+          "bytes_per_op": 1024,
+          "warmup_ops": 80,
+          "target_ops": 1200,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 948,
+              "ok": 948,
+              "errors": 0,
+              "duration_s": 4.0314,
+              "ops_per_s": 235.15,
+              "mib_per_s": 0.23,
+              "latency_ms": {
+                "p50": 28.638,
+                "p95": 60.998,
+                "p99": 94.135,
+                "mean": 33.888,
+                "max": 178.33
+              },
+              "time_capped": true
+            }
+          ],
+          "rss_max_bytes": 17626563,
+          "rss_median_bytes": 15985541,
+          "cpu_max_pct": 43.37,
+          "cpu_median_pct": 40.13,
+          "resource_samples": 2
+        },
+        "small_put_1k_c32": {
+          "ops": 728,
+          "ok": 728,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 4.1811,
+          "ops_per_s": 174.12,
+          "mib_per_s": 0.17,
+          "latency_ms": {
+            "p50": 167.874,
+            "p95": 272.521,
+            "p99": 381.11,
+            "mean": 179.486,
+            "max": 514.364
+          },
+          "time_capped": true,
+          "min_ok_per_thread": 12,
+          "key": "small_put_1k_c32",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 32,
+          "bytes_per_op": 1024,
+          "warmup_ops": 160,
+          "target_ops": 2560,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 728,
+              "ok": 728,
+              "errors": 0,
+              "duration_s": 4.1811,
+              "ops_per_s": 174.12,
+              "mib_per_s": 0.17,
+              "latency_ms": {
+                "p50": 167.874,
+                "p95": 272.521,
+                "p99": 381.11,
+                "mean": 179.486,
+                "max": 514.364
+              },
+              "time_capped": true
+            }
+          ],
+          "rss_max_bytes": 23718789,
+          "rss_median_bytes": 21611151,
+          "cpu_max_pct": 45.1,
+          "cpu_median_pct": 44.39,
+          "resource_samples": 3
+        },
+        "small_get_1k_c1": {
+          "ops": 300,
+          "ok": 300,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.5003,
+          "ops_per_s": 599.62,
+          "mib_per_s": 0.586,
+          "latency_ms": {
+            "p50": 1.177,
+            "p95": 3.956,
+            "p99": 9.841,
+            "mean": 1.658,
+            "max": 18.367
+          },
+          "time_capped": false,
+          "key": "small_get_1k_c1",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 1,
+          "bytes_per_op": 1024,
+          "warmup_ops": 20,
+          "target_ops": 300,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 300,
+              "ok": 300,
+              "errors": 0,
+              "duration_s": 0.5003,
+              "ops_per_s": 599.62,
+              "mib_per_s": 0.586,
+              "latency_ms": {
+                "p50": 1.177,
+                "p95": 3.956,
+                "p99": 9.841,
+                "mean": 1.658,
+                "max": 18.367
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 300,
+          "rss_max_bytes": 23729275,
+          "rss_median_bytes": 23729275,
+          "cpu_max_pct": 50.92,
+          "cpu_median_pct": 50.92,
+          "resource_samples": 0
+        },
+        "small_get_1k_c8": {
+          "ops": 1200,
+          "ok": 1200,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.6246,
+          "ops_per_s": 1921.26,
+          "mib_per_s": 1.876,
+          "latency_ms": {
+            "p50": 3.58,
+            "p95": 7.729,
+            "p99": 11.165,
+            "mean": 3.976,
+            "max": 17.205
+          },
+          "time_capped": false,
+          "key": "small_get_1k_c8",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 8,
+          "bytes_per_op": 1024,
+          "warmup_ops": 80,
+          "target_ops": 1200,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 1200,
+              "ok": 1200,
+              "errors": 0,
+              "duration_s": 0.6246,
+              "ops_per_s": 1921.26,
+              "mib_per_s": 1.876,
+              "latency_ms": {
+                "p50": 3.58,
+                "p95": 7.729,
+                "p99": 11.165,
+                "mean": 3.976,
+                "max": 17.205
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 71,
+          "rss_max_bytes": 23729275,
+          "rss_median_bytes": 23729275,
+          "cpu_max_pct": 50.92,
+          "cpu_median_pct": 50.92,
+          "resource_samples": 1
+        },
+        "small_get_1k_c32": {
+          "ops": 2560,
+          "ok": 2560,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.1399,
+          "ops_per_s": 2245.77,
+          "mib_per_s": 2.193,
+          "latency_ms": {
+            "p50": 13.109,
+            "p95": 21.906,
+            "p99": 29.115,
+            "mean": 13.404,
+            "max": 33.493
+          },
+          "time_capped": false,
+          "key": "small_get_1k_c32",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 32,
+          "bytes_per_op": 1024,
+          "warmup_ops": 160,
+          "target_ops": 2560,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 2560,
+              "ok": 2560,
+              "errors": 0,
+              "duration_s": 1.1399,
+              "ops_per_s": 2245.77,
+              "mib_per_s": 2.193,
+              "latency_ms": {
+                "p50": 13.109,
+                "p95": 21.906,
+                "p99": 29.115,
+                "mean": 13.404,
+                "max": 33.493
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 12,
+          "rss_max_bytes": 23729275,
+          "rss_median_bytes": 23729275,
+          "cpu_max_pct": 50.92,
+          "cpu_median_pct": 50.92,
+          "resource_samples": 0
+        },
+        "large_put_8m_c1": {
+          "ops": 12,
+          "ok": 12,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.0682,
+          "ops_per_s": 11.23,
+          "mib_per_s": 89.872,
+          "latency_ms": {
+            "p50": 87.96,
+            "p95": 96.17,
+            "p99": 96.17,
+            "mean": 88.998,
+            "max": 96.17
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 12,
+          "key": "large_put_8m_c1",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 1,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 1,
+          "target_ops": 12,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 12,
+              "ok": 12,
+              "errors": 0,
+              "duration_s": 1.0682,
+              "ops_per_s": 11.23,
+              "mib_per_s": 89.872,
+              "latency_ms": {
+                "p50": 87.96,
+                "p95": 96.17,
+                "p99": 96.17,
+                "mean": 88.998,
+                "max": 96.17
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 56245617,
+          "rss_median_bytes": 56245617,
+          "cpu_max_pct": 37.06,
+          "cpu_median_pct": 37.06,
+          "resource_samples": 1
+        },
+        "large_put_8m_c8": {
+          "ops": 32,
+          "ok": 32,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 2.0991,
+          "ops_per_s": 15.24,
+          "mib_per_s": 121.957,
+          "latency_ms": {
+            "p50": 497.611,
+            "p95": 660.438,
+            "p99": 695.129,
+            "mean": 490.841,
+            "max": 695.129
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 4,
+          "key": "large_put_8m_c8",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 8,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 8,
+          "target_ops": 32,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 32,
+              "ok": 32,
+              "errors": 0,
+              "duration_s": 2.0991,
+              "ops_per_s": 15.24,
+              "mib_per_s": 121.957,
+              "latency_ms": {
+                "p50": 497.611,
+                "p95": 660.438,
+                "p99": 695.129,
+                "mean": 490.841,
+                "max": 695.129
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 94162125,
+          "rss_median_bytes": 94162125,
+          "cpu_max_pct": 72.51,
+          "cpu_median_pct": 72.51,
+          "resource_samples": 1
+        },
+        "large_put_8m_c32": {
+          "ops": 64,
+          "ok": 64,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 4.1523,
+          "ops_per_s": 15.41,
+          "mib_per_s": 123.305,
+          "latency_ms": {
+            "p50": 1752.342,
+            "p95": 2635.458,
+            "p99": 2790.174,
+            "mean": 1790.215,
+            "max": 2790.174
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 2,
+          "key": "large_put_8m_c32",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 32,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 32,
+          "target_ops": 64,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 64,
+              "ok": 64,
+              "errors": 0,
+              "duration_s": 4.1523,
+              "ops_per_s": 15.41,
+              "mib_per_s": 123.305,
+              "latency_ms": {
+                "p50": 1752.342,
+                "p95": 2635.458,
+                "p99": 2790.174,
+                "mean": 1790.215,
+                "max": 2790.174
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 356410982,
+          "rss_median_bytes": 344352358,
+          "cpu_max_pct": 75.85,
+          "cpu_median_pct": 41.89,
+          "resource_samples": 4
+        },
+        "large_get_8m_c1": {
+          "ops": 12,
+          "ok": 12,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.7498,
+          "ops_per_s": 16.0,
+          "mib_per_s": 128.027,
+          "latency_ms": {
+            "p50": 62.833,
+            "p95": 81.397,
+            "p99": 81.397,
+            "mean": 62.492,
+            "max": 81.397
+          },
+          "time_capped": false,
+          "key": "large_get_8m_c1",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 1,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 1,
+          "target_ops": 12,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 12,
+              "ok": 12,
+              "errors": 0,
+              "duration_s": 0.7498,
+              "ops_per_s": 16.0,
+              "mib_per_s": 128.027,
+              "latency_ms": {
+                "p50": 62.833,
+                "p95": 81.397,
+                "p99": 81.397,
+                "mean": 62.492,
+                "max": 81.397
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 12,
+          "rss_max_bytes": 41345352,
+          "rss_median_bytes": 41345352,
+          "cpu_max_pct": 20.13,
+          "cpu_median_pct": 20.13,
+          "resource_samples": 0
+        },
+        "large_get_8m_c8": {
+          "ops": 32,
+          "ok": 32,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.4782,
+          "ops_per_s": 21.65,
+          "mib_per_s": 173.184,
+          "latency_ms": {
+            "p50": 357.8,
+            "p95": 447.572,
+            "p99": 508.824,
+            "mean": 355.578,
+            "max": 508.824
+          },
+          "time_capped": false,
+          "key": "large_get_8m_c8",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 8,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 8,
+          "target_ops": 32,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 32,
+              "ok": 32,
+              "errors": 0,
+              "duration_s": 1.4782,
+              "ops_per_s": 21.65,
+              "mib_per_s": 173.184,
+              "latency_ms": {
+                "p50": 357.8,
+                "p95": 447.572,
+                "p99": 508.824,
+                "mean": 355.578,
+                "max": 508.824
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 4,
+          "rss_max_bytes": 98304000,
+          "rss_median_bytes": 98304000,
+          "cpu_max_pct": 29.71,
+          "cpu_median_pct": 29.71,
+          "resource_samples": 1
+        },
+        "large_get_8m_c32": {
+          "ops": 64,
+          "ok": 64,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 3.0441,
+          "ops_per_s": 21.02,
+          "mib_per_s": 168.193,
+          "latency_ms": {
+            "p50": 1426.295,
+            "p95": 1687.721,
+            "p99": 1983.335,
+            "mean": 1452.753,
+            "max": 1983.335
+          },
+          "time_capped": false,
+          "key": "large_get_8m_c32",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 32,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 32,
+          "target_ops": 64,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 64,
+              "ok": 64,
+              "errors": 0,
+              "duration_s": 3.0441,
+              "ops_per_s": 21.02,
+              "mib_per_s": 168.193,
+              "latency_ms": {
+                "p50": 1426.295,
+                "p95": 1687.721,
+                "p99": 1983.335,
+                "mean": 1452.753,
+                "max": 1983.335
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 2,
+          "rss_max_bytes": 419535258,
+          "rss_median_bytes": 383936102,
+          "cpu_max_pct": 42.91,
+          "cpu_median_pct": 37.86,
+          "resource_samples": 2
+        },
+        "list_1000_c1": {
+          "ops": 30,
+          "ok": 30,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.1131,
+          "ops_per_s": 265.14,
+          "mib_per_s": null,
+          "latency_ms": {
+            "p50": 3.584,
+            "p95": 4.84,
+            "p99": 5.158,
+            "mean": 3.772,
+            "max": 5.158
+          },
+          "time_capped": false,
+          "key": "list_1000_c1",
+          "scenario": "list",
+          "label": "ListObjectsV2 (1000 keys)",
+          "size_label": "1000 keys/page",
+          "size_bytes": 0,
+          "concurrency": 1,
+          "bytes_per_op": 0,
+          "warmup_ops": 2,
+          "target_ops": 30,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 30,
+              "ok": 30,
+              "errors": 0,
+              "duration_s": 0.1131,
+              "ops_per_s": 265.14,
+              "mib_per_s": null,
+              "latency_ms": {
+                "p50": 3.584,
+                "p95": 4.84,
+                "p99": 5.158,
+                "mean": 3.772,
+                "max": 5.158
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 59506688,
+          "rss_median_bytes": 59506688,
+          "cpu_max_pct": 49.09,
+          "cpu_median_pct": 49.09,
+          "resource_samples": 0
+        },
+        "list_1000_c8": {
+          "ops": 32,
+          "ok": 32,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.085,
+          "ops_per_s": 376.48,
+          "mib_per_s": null,
+          "latency_ms": {
+            "p50": 16.849,
+            "p95": 32.869,
+            "p99": 36.083,
+            "mean": 16.961,
+            "max": 36.083
+          },
+          "time_capped": false,
+          "key": "list_1000_c8",
+          "scenario": "list",
+          "label": "ListObjectsV2 (1000 keys)",
+          "size_label": "1000 keys/page",
+          "size_bytes": 0,
+          "concurrency": 8,
+          "bytes_per_op": 0,
+          "warmup_ops": 8,
+          "target_ops": 32,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 32,
+              "ok": 32,
+              "errors": 0,
+              "duration_s": 0.085,
+              "ops_per_s": 376.48,
+              "mib_per_s": null,
+              "latency_ms": {
+                "p50": 16.849,
+                "p95": 32.869,
+                "p99": 36.083,
+                "mean": 16.961,
+                "max": 36.083
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 59506688,
+          "rss_median_bytes": 59506688,
+          "cpu_max_pct": 49.09,
+          "cpu_median_pct": 49.09,
+          "resource_samples": 0
+        },
+        "multipart_15m": {
+          "ops": 4,
+          "ok": 4,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.9861,
+          "ops_per_s": 4.06,
+          "mib_per_s": 60.846,
+          "latency_ms": {
+            "p50": 239.56,
+            "p95": 266.083,
+            "p99": 266.083,
+            "mean": 246.535,
+            "max": 266.083
+          },
+          "time_capped": false,
+          "key": "multipart_15m",
+          "scenario": "mpu",
+          "label": "Multipart upload (3 x 5 MiB)",
+          "size_label": "15 MiB",
+          "size_bytes": 0,
+          "concurrency": 1,
+          "bytes_per_op": 15728640,
+          "warmup_ops": 1,
+          "target_ops": 4,
+          "time_cap_s": 10.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 4,
+              "ok": 4,
+              "errors": 0,
+              "duration_s": 0.9861,
+              "ops_per_s": 4.06,
+              "mib_per_s": 60.846,
+              "latency_ms": {
+                "p50": 239.56,
+                "p95": 266.083,
+                "p99": 266.083,
+                "mean": 246.535,
+                "max": 266.083
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 59506688,
+          "rss_median_bytes": 59506688,
+          "cpu_max_pct": 49.09,
+          "cpu_median_pct": 49.09,
+          "resource_samples": 1
+        },
+        "delete_c8": {
+          "ops": 1000,
+          "ok": 1000,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 3.852,
+          "ops_per_s": 259.61,
+          "mib_per_s": null,
+          "latency_ms": {
+            "p50": 26.193,
+            "p95": 53.305,
+            "p99": 60.139,
+            "mean": 28.172,
+            "max": 71.816
+          },
+          "time_capped": false,
+          "key": "delete_c8",
+          "scenario": "delete",
+          "label": "DELETE object",
+          "size_label": "1 KiB keys",
+          "size_bytes": 1024,
+          "concurrency": 8,
+          "bytes_per_op": 0,
+          "warmup_ops": 0,
+          "target_ops": 1000,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 1000,
+              "ok": 1000,
+              "errors": 0,
+              "duration_s": 3.852,
+              "ops_per_s": 259.61,
+              "mib_per_s": null,
+              "latency_ms": {
+                "p50": 26.193,
+                "p95": 53.305,
+                "p99": 60.139,
+                "mean": 28.172,
+                "max": 71.816
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 58416169,
+          "rss_median_bytes": 57545851,
+          "cpu_max_pct": 56.75,
+          "cpu_median_pct": 54.45,
+          "resource_samples": 2
+        }
+      },
+      "resources": {
+        "sampler_method": "docker stats --no-stream back-to-back (MemUsage working set + CPUPerc over the CLI's ~1 s window; ~1.5-2 s per sample, identical for both servers)",
+        "sampler_interval_s": "~1.5-2 s per docker-stats sample (back-to-back calls with 0.1 s gap; each call \u22481.1 s + VM stats latency)",
+        "before": {
+          "vm_rss_bytes": null,
+          "docker_stats": {
+            "mem_usage_raw": "1.898MiB / 1GiB",
+            "mem_bytes": 1990197,
+            "limit_bytes": 1073741824,
+            "mem_perc": "0.19%",
+            "cpu_pct": 0.02,
+            "pids": 3,
+            "net_io": "2.04kB / 981B",
+            "block_io": "0B / 0B",
+            "raw": {
+              "BlockIO": "0B / 0B",
+              "CPUPerc": "0.02%",
+              "Container": "bloodfs-bench",
+              "ID": "dfdac018d1bd",
+              "MemPerc": "0.19%",
+              "MemUsage": "1.898MiB / 1GiB",
+              "Name": "bloodfs-bench",
+              "NetIO": "2.04kB / 981B",
+              "PIDs": "3"
+            }
+          },
+          "cpu_pct_cgroup_2s": null
+        },
+        "during": {
+          "samples": 19,
+          "rss_max_bytes": 419535258,
+          "rss_median_bytes": 56675533,
+          "cpu_max_pct": 75.85,
+          "cpu_median_pct": 43.37
+        },
+        "after": {
+          "vm_rss_bytes": null,
+          "vm_hwm_bytes": null,
+          "docker_stats": {
+            "mem_usage_raw": "53.99MiB / 1GiB",
+            "mem_bytes": 56612618,
+            "limit_bytes": 1073741824,
+            "mem_perc": "5.27%",
+            "cpu_pct": 0.01,
+            "pids": 3,
+            "net_io": "1.38GB / 1.31GB",
+            "block_io": "0B / 0B",
+            "raw": {
+              "BlockIO": "0B / 0B",
+              "CPUPerc": "0.01%",
+              "Container": "bloodfs-bench",
+              "ID": "dfdac018d1bd",
+              "MemPerc": "5.27%",
+              "MemUsage": "53.99MiB / 1GiB",
+              "Name": "bloodfs-bench",
+              "NetIO": "1.38GB / 1.31GB",
+              "PIDs": "3"
+            }
+          }
+        },
+        "samples": [
+          {
+            "t": 1798395227.9019704,
+            "rss_bytes": 4858053,
+            "cpu_pct": 23.16,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395229.4839268,
+            "rss_bytes": 8474591,
+            "cpu_pct": 29.22,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395231.4917445,
+            "rss_bytes": 10957619,
+            "cpu_pct": 22.44,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395233.4927065,
+            "rss_bytes": 14344520,
+            "cpu_pct": 36.89,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395235.4959016,
+            "rss_bytes": 17626563,
+            "cpu_pct": 43.37,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395237.5020394,
+            "rss_bytes": 20426260,
+            "cpu_pct": 44.39,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395239.5088205,
+            "rss_bytes": 21611151,
+            "cpu_pct": 41.82,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395241.5122135,
+            "rss_bytes": 23718789,
+            "cpu_pct": 45.1,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395243.5126023,
+            "rss_bytes": 23729275,
+            "cpu_pct": 50.92,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395245.5182185,
+            "rss_bytes": 56245617,
+            "cpu_pct": 37.06,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395247.5233955,
+            "rss_bytes": 94162125,
+            "cpu_pct": 72.51,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395249.527546,
+            "rss_bytes": 350538957,
+            "cpu_pct": 45.6,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395251.531454,
+            "rss_bytes": 338165760,
+            "cpu_pct": 38.18,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395253.537098,
+            "rss_bytes": 356410982,
+            "cpu_pct": 75.85,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395255.5338483,
+            "rss_bytes": 41345352,
+            "cpu_pct": 20.13,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395257.5373716,
+            "rss_bytes": 98304000,
+            "cpu_pct": 29.71,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395259.5454984,
+            "rss_bytes": 348336947,
+            "cpu_pct": 42.91,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395261.5512185,
+            "rss_bytes": 419535258,
+            "cpu_pct": 32.81,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395263.5579937,
+            "rss_bytes": 59506688,
+            "cpu_pct": 49.09,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395265.5694566,
+            "rss_bytes": 58416169,
+            "cpu_pct": 56.75,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395267.577301,
+            "rss_bytes": 56675533,
+            "cpu_pct": 52.16,
+            "source": "docker stats"
+          }
+        ]
+      },
+      "ok": true
+    },
+    "local-s3": {
+      "label": "local-s3",
+      "kind": "local-s3",
+      "run_mode": "docker",
+      "image_requested": "ghcr.io/shyim/local-s3:latest",
+      "binary": null,
+      "endpoint": "http://127.0.0.1:19001",
+      "access_key": "benchkey",
+      "region": "us-east-1",
+      "limits": {
+        "cpus": "2",
+        "memory": "1g"
+      },
+      "image": {
+        "ref": "ghcr.io/shyim/local-s3:latest",
+        "id": "sha256:18a219cdcccacb64688b169c237eb3df197404079bb695a5c8a1920b3439e45c",
+        "digest": "ghcr.io/shyim/local-s3@sha256:18a219cdcccacb64688b169c237eb3df197404079bb695a5c8a1920b3439e45c",
+        "repo_digests": [
+          "ghcr.io/shyim/local-s3@sha256:18a219cdcccacb64688b169c237eb3df197404079bb695a5c8a1920b3439e45c"
+        ],
+        "created": "2026-12-09T08:36:26.226255749Z",
+        "size_bytes": 25651042,
+        "size_human": null,
+        "compressed_bytes": 7558146,
+        "compressed_source": "registry manifest (linux/arm64: sum of layer + config sizes)",
+        "architecture": "arm64",
+        "os": "linux",
+        "version": "0.2.0",
+        "revision": "42b279f5815a2609eb33a7a371b8ae59486eaac2",
+        "license": "MIT",
+        "source": "https://github.com/shyim/local-s3",
+        "size_table": "25.7MB"
+      },
+      "version_string": null,
+      "startup": {
+        "runs_ms": [
+          217.48,
+          170.49,
+          152.89,
+          150.11,
+          137.46
+        ],
+        "median_ms": 152.89,
+        "min_ms": 137.46,
+        "max_ms": 217.48,
+        "runs": 5,
+        "method": "time from `docker run -d` invocation to first HTTP 200 on signed GET / (ListBuckets), polled every 10 ms; fresh empty data dir mounted at /data for every run; process exit detected within 1 s"
+      },
+      "instance": {
+        "mode": "docker",
+        "image": "ghcr.io/shyim/local-s3:latest",
+        "container": "local-s3-bench",
+        "env_keys": [
+          "S3_ACCOUNT_ADMIN",
+          "S3_BUCKETS",
+          "S3_DATA_DIR",
+          "S3_LISTEN_ADDR"
+        ],
+        "limits": {
+          "cpus": "2",
+          "memory": "1g"
+        }
+      },
+      "static": {
+        "idle_vm_rss_bytes": 11145216,
+        "idle_vm_hwm_bytes": 11145216,
+        "idle_docker_stats": {
+          "mem_usage_raw": "5.629MiB / 1GiB",
+          "mem_bytes": 5902434,
+          "limit_bytes": 1073741824,
+          "mem_perc": "0.55%",
+          "cpu_pct": 0.0,
+          "pids": 7,
+          "net_io": "2.04kB / 943B",
+          "block_io": "0B / 0B",
+          "raw": {
+            "BlockIO": "0B / 0B",
+            "CPUPerc": "0.00%",
+            "Container": "local-s3-bench",
+            "ID": "1927a8db1694",
+            "MemPerc": "0.55%",
+            "MemUsage": "5.629MiB / 1GiB",
+            "Name": "local-s3-bench",
+            "NetIO": "2.04kB / 943B",
+            "PIDs": "7"
+          }
+        },
+        "idle_cpu_pct_cgroup_2s": 0.754,
+        "ui_probe": {
+          "path": "/_ui",
+          "http_status": 200,
+          "bytes": 5192,
+          "content_type": "text/html; charset=utf-8",
+          "present": true
+        },
+        "health_probe": {
+          "path": "/_healthz",
+          "http_status": 200,
+          "body": "ok",
+          "present": true
+        }
+      },
+      "features": {
+        "list_buckets": {
+          "status": "pass",
+          "detail": "HTTP 200; buckets=['bench']"
+        },
+        "create_head_delete_bucket": {
+          "status": "pass",
+          "detail": "PUT -> 200, HEAD -> 200, DELETE -> 204, HEAD after delete -> 404"
+        },
+        "aws_cli_cp_1kib": {
+          "status": "pass",
+          "detail": "upload rc=0, download rc=0, content match=True"
+        },
+        "aws_cli_cp_9mib": {
+          "status": "pass",
+          "detail": "upload rc=0, download rc=0, content match=True"
+        },
+        "aws_cli_ls": {
+          "status": "pass",
+          "detail": "rc=0, lists cli-big9m.bin=True"
+        },
+        "aws_cli_rm": {
+          "status": "pass",
+          "detail": "rc=0, HEAD after rm -> HTTP 404"
+        },
+        "aws_cli_default_checksums": {
+          "status": "pass",
+          "detail": "CLI default checksum mode (no AWS_REQUEST_CHECKSUM_CALCULATION): upload rc=0, download rc=0, content match=True"
+        },
+        "presigned_get_url": {
+          "status": "pass",
+          "detail": "anonymous GET of presigned URL (X-Amz-Expires=300) -> HTTP 200, 94 B, body matches=True"
+        },
+        "auth_rejects_bad_signature": {
+          "status": "pass",
+          "detail": "GET / with wrong secret -> HTTP 403 (AccessDenied) (expected 403)"
+        },
+        "cors_preflight": {
+          "status": "pass",
+          "detail": "server-level CORS via env only (disabled by default: unsigned OPTIONS -> HTTP 403); with S3_CORS_ALLOWED_ORIGINS=http://localhost:3000 (throwaway container): OPTIONS -> HTTP 204 (ACAO=http://localhost:3000, ACAM=GET, PUT, POST, DELETE, HEAD)"
+        },
+        "conditional_put_if_none_match": {
+          "status": "fail",
+          "detail": "PUT new -> 200; If-None-Match:* on existing -> 200 (expected 412; object now was 6 B 'second'); PUT If-None-Match:* on fresh key -> 200 (expected 200)"
+        },
+        "virtual_host_addressing": {
+          "status": "fail",
+          "detail": "GET /features/presign.bin with Host: bench.localhost:19001 -> HTTP 404 (NoSuchBucket)"
+        },
+        "r2_profile_region_auto": {
+          "status": "partial",
+          "detail": "signed with region=auto -> HTTP 200 (region is accepted/ignored); local-s3 has no R2 compatibility profile or R2-specific semantics (plain S3 emulation)"
+        },
+        "list_v2_delimiter_pagination": {
+          "status": "pass",
+          "detail": "3 page(s) at max-keys=2: keys=['features/pfx/a.txt', 'features/pfx/c.txt'], common prefixes=['features/pfx/a/', 'features/pfx/b/', 'features/pfx/d/']"
+        },
+        "multipart_etag_format": {
+          "status": "pass",
+          "detail": "3 x 5 MiB parts; ETag \"b2add96cc9702bbf4efb0ccdfc6b7747-3\" (expected md5(concat(part-md5))-3 = 'b2add96cc9702bbf4efb0ccdfc6b7747-3'); GET size 15728640 B (expected 15728640)"
+        },
+        "range_get": {
+          "status": "pass",
+          "detail": "Range: bytes=10-19 -> HTTP 206, 10 B, Content-Range=bytes 10-19/100, body matches=True"
+        },
+        "delete_objects": {
+          "status": "pass",
+          "detail": "POST ?delete -> HTTP 200, deleted=['features/del/1.bin', 'features/del/2.bin', 'features/del/3.bin'], errors=0, HEAD after -> [404, 404, 404]"
+        },
+        "copy_object": {
+          "status": "pass",
+          "detail": "CopyObject (x-amz-copy-source=/bench/features/presign.bin) -> HTTP 200, CopyObjectResult=yes; destination GET -> HTTP 200, body matches=True"
+        },
+        "health_endpoint": {
+          "status": "pass",
+          "detail": "GET /_healthz -> HTTP 200 'ok'"
+        },
+        "web_ui": {
+          "status": "pass",
+          "detail": "GET /_ui -> HTTP 200, 5192 B, content-type=text/html; charset=utf-8"
+        }
+      },
+      "load": {
+        "small_put_1k_c1": {
+          "ops": 300,
+          "ok": 300,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.1686,
+          "ops_per_s": 256.73,
+          "mib_per_s": 0.251,
+          "latency_ms": {
+            "p50": 3.25,
+            "p95": 7.808,
+            "p99": 11.952,
+            "mean": 3.89,
+            "max": 19.828
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 300,
+          "key": "small_put_1k_c1",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 1,
+          "bytes_per_op": 1024,
+          "warmup_ops": 20,
+          "target_ops": 300,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 300,
+              "ok": 300,
+              "errors": 0,
+              "duration_s": 1.1686,
+              "ops_per_s": 256.73,
+              "mib_per_s": 0.251,
+              "latency_ms": {
+                "p50": 3.25,
+                "p95": 7.808,
+                "p99": 11.952,
+                "mean": 3.89,
+                "max": 19.828
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 15036580,
+          "rss_median_bytes": 15036580,
+          "cpu_max_pct": 17.31,
+          "cpu_median_pct": 17.31,
+          "resource_samples": 1
+        },
+        "small_put_1k_c8": {
+          "ops": 1200,
+          "ok": 1200,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 2.4955,
+          "ops_per_s": 480.87,
+          "mib_per_s": 0.47,
+          "latency_ms": {
+            "p50": 15.526,
+            "p95": 26.387,
+            "p99": 53.522,
+            "mean": 16.519,
+            "max": 109.154
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 150,
+          "key": "small_put_1k_c8",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 8,
+          "bytes_per_op": 1024,
+          "warmup_ops": 80,
+          "target_ops": 1200,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 1200,
+              "ok": 1200,
+              "errors": 0,
+              "duration_s": 2.4955,
+              "ops_per_s": 480.87,
+              "mib_per_s": 0.47,
+              "latency_ms": {
+                "p50": 15.526,
+                "p95": 26.387,
+                "p99": 53.522,
+                "mean": 16.519,
+                "max": 109.154
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 19084083,
+          "rss_median_bytes": 18035507,
+          "cpu_max_pct": 38.19,
+          "cpu_median_pct": 35.72,
+          "resource_samples": 2
+        },
+        "small_put_1k_c32": {
+          "ops": 1673,
+          "ok": 1673,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 4.0615,
+          "ops_per_s": 411.91,
+          "mib_per_s": 0.402,
+          "latency_ms": {
+            "p50": 68.34,
+            "p95": 131.937,
+            "p99": 230.289,
+            "mean": 76.972,
+            "max": 280.577
+          },
+          "time_capped": true,
+          "min_ok_per_thread": 51,
+          "key": "small_put_1k_c32",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 32,
+          "bytes_per_op": 1024,
+          "warmup_ops": 160,
+          "target_ops": 2560,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 1673,
+              "ok": 1673,
+              "errors": 0,
+              "duration_s": 4.0615,
+              "ops_per_s": 411.91,
+              "mib_per_s": 0.402,
+              "latency_ms": {
+                "p50": 68.34,
+                "p95": 131.937,
+                "p99": 230.289,
+                "mean": 76.972,
+                "max": 280.577
+              },
+              "time_capped": true
+            }
+          ],
+          "rss_max_bytes": 25176310,
+          "rss_median_bytes": 24180162,
+          "cpu_max_pct": 39.5,
+          "cpu_median_pct": 33.92,
+          "resource_samples": 2
+        },
+        "small_get_1k_c1": {
+          "ops": 300,
+          "ok": 300,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.6721,
+          "ops_per_s": 446.35,
+          "mib_per_s": 0.436,
+          "latency_ms": {
+            "p50": 1.53,
+            "p95": 5.817,
+            "p99": 13.236,
+            "mean": 2.237,
+            "max": 20.713
+          },
+          "time_capped": false,
+          "key": "small_get_1k_c1",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 1,
+          "bytes_per_op": 1024,
+          "warmup_ops": 20,
+          "target_ops": 300,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 300,
+              "ok": 300,
+              "errors": 0,
+              "duration_s": 0.6721,
+              "ops_per_s": 446.35,
+              "mib_per_s": 0.436,
+              "latency_ms": {
+                "p50": 1.53,
+                "p95": 5.817,
+                "p99": 13.236,
+                "mean": 2.237,
+                "max": 20.713
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 300,
+          "rss_max_bytes": 25176310,
+          "rss_median_bytes": 25176310,
+          "cpu_max_pct": 28.35,
+          "cpu_median_pct": 28.35,
+          "resource_samples": 0
+        },
+        "small_get_1k_c8": {
+          "ops": 1200,
+          "ok": 1200,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.7595,
+          "ops_per_s": 1580.01,
+          "mib_per_s": 1.543,
+          "latency_ms": {
+            "p50": 4.537,
+            "p95": 9.59,
+            "p99": 11.324,
+            "mean": 5.002,
+            "max": 14.294
+          },
+          "time_capped": false,
+          "key": "small_get_1k_c8",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 8,
+          "bytes_per_op": 1024,
+          "warmup_ops": 80,
+          "target_ops": 1200,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 1200,
+              "ok": 1200,
+              "errors": 0,
+              "duration_s": 0.7595,
+              "ops_per_s": 1580.01,
+              "mib_per_s": 1.543,
+              "latency_ms": {
+                "p50": 4.537,
+                "p95": 9.59,
+                "p99": 11.324,
+                "mean": 5.002,
+                "max": 14.294
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 150,
+          "rss_max_bytes": 25386025,
+          "rss_median_bytes": 25386025,
+          "cpu_max_pct": 57.32,
+          "cpu_median_pct": 57.32,
+          "resource_samples": 1
+        },
+        "small_get_1k_c32": {
+          "ops": 2560,
+          "ok": 2560,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.3766,
+          "ops_per_s": 1859.66,
+          "mib_per_s": 1.816,
+          "latency_ms": {
+            "p50": 15.539,
+            "p95": 33.278,
+            "p99": 40.875,
+            "mean": 16.49,
+            "max": 51.054
+          },
+          "time_capped": false,
+          "key": "small_get_1k_c32",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "1 KiB",
+          "size_bytes": 1024,
+          "concurrency": 32,
+          "bytes_per_op": 1024,
+          "warmup_ops": 160,
+          "target_ops": 2560,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 2560,
+              "ok": 2560,
+              "errors": 0,
+              "duration_s": 1.3766,
+              "ops_per_s": 1859.66,
+              "mib_per_s": 1.816,
+              "latency_ms": {
+                "p50": 15.539,
+                "p95": 33.278,
+                "p99": 40.875,
+                "mean": 16.49,
+                "max": 51.054
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 51,
+          "rss_max_bytes": 25386025,
+          "rss_median_bytes": 25386025,
+          "cpu_max_pct": 57.32,
+          "cpu_median_pct": 57.32,
+          "resource_samples": 0
+        },
+        "large_put_8m_c1": {
+          "ops": 12,
+          "ok": 12,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.4103,
+          "ops_per_s": 8.51,
+          "mib_per_s": 68.073,
+          "latency_ms": {
+            "p50": 97.079,
+            "p95": 232.196,
+            "p99": 232.196,
+            "mean": 117.98,
+            "max": 232.196
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 12,
+          "key": "large_put_8m_c1",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 1,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 1,
+          "target_ops": 12,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 12,
+              "ok": 12,
+              "errors": 0,
+              "duration_s": 1.4103,
+              "ops_per_s": 8.51,
+              "mib_per_s": 68.073,
+              "latency_ms": {
+                "p50": 97.079,
+                "p95": 232.196,
+                "p99": 232.196,
+                "mean": 117.98,
+                "max": 232.196
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 26759660,
+          "rss_median_bytes": 26759660,
+          "cpu_max_pct": 45.88,
+          "cpu_median_pct": 45.88,
+          "resource_samples": 1
+        },
+        "large_put_8m_c8": {
+          "ops": 32,
+          "ok": 32,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.5903,
+          "ops_per_s": 20.12,
+          "mib_per_s": 160.979,
+          "latency_ms": {
+            "p50": 367.944,
+            "p95": 530.48,
+            "p99": 539.051,
+            "mean": 393.468,
+            "max": 539.051
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 4,
+          "key": "large_put_8m_c8",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 8,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 8,
+          "target_ops": 32,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 32,
+              "ok": 32,
+              "errors": 0,
+              "duration_s": 1.5903,
+              "ops_per_s": 20.12,
+              "mib_per_s": 160.979,
+              "latency_ms": {
+                "p50": 367.944,
+                "p95": 530.48,
+                "p99": 539.051,
+                "mean": 393.468,
+                "max": 539.051
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 25375539,
+          "rss_median_bytes": 25375539,
+          "cpu_max_pct": 83.77,
+          "cpu_median_pct": 83.77,
+          "resource_samples": 1
+        },
+        "large_put_8m_c32": {
+          "ops": 64,
+          "ok": 64,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 3.8608,
+          "ops_per_s": 16.58,
+          "mib_per_s": 132.617,
+          "latency_ms": {
+            "p50": 1486.54,
+            "p95": 2596.641,
+            "p99": 2630.881,
+            "mean": 1867.497,
+            "max": 2630.881
+          },
+          "time_capped": false,
+          "min_ok_per_thread": 2,
+          "key": "large_put_8m_c32",
+          "scenario": "put",
+          "label": "PUT object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 32,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 32,
+          "target_ops": 64,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 64,
+              "ok": 64,
+              "errors": 0,
+              "duration_s": 3.8608,
+              "ops_per_s": 16.58,
+              "mib_per_s": 132.617,
+              "latency_ms": {
+                "p50": 1486.54,
+                "p95": 2596.641,
+                "p99": 2630.881,
+                "mean": 1867.497,
+                "max": 2630.881
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 28458353,
+          "rss_median_bytes": 26256343,
+          "cpu_max_pct": 94.33,
+          "cpu_median_pct": 88.31,
+          "resource_samples": 3
+        },
+        "large_get_8m_c1": {
+          "ops": 12,
+          "ok": 12,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.5894,
+          "ops_per_s": 20.36,
+          "mib_per_s": 162.89,
+          "latency_ms": {
+            "p50": 48.216,
+            "p95": 57.156,
+            "p99": 57.156,
+            "mean": 49.114,
+            "max": 57.156
+          },
+          "time_capped": false,
+          "key": "large_get_8m_c1",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 1,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 1,
+          "target_ops": 12,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 12,
+              "ok": 12,
+              "errors": 0,
+              "duration_s": 0.5894,
+              "ops_per_s": 20.36,
+              "mib_per_s": 162.89,
+              "latency_ms": {
+                "p50": 48.216,
+                "p95": 57.156,
+                "p99": 57.156,
+                "mean": 49.114,
+                "max": 57.156
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 12,
+          "rss_max_bytes": 53257175,
+          "rss_median_bytes": 53257175,
+          "cpu_max_pct": 13.26,
+          "cpu_median_pct": 13.26,
+          "resource_samples": 0
+        },
+        "large_get_8m_c8": {
+          "ops": 32,
+          "ok": 32,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 1.8379,
+          "ops_per_s": 17.41,
+          "mib_per_s": 139.292,
+          "latency_ms": {
+            "p50": 455.956,
+            "p95": 571.494,
+            "p99": 607.171,
+            "mean": 452.828,
+            "max": 607.171
+          },
+          "time_capped": false,
+          "key": "large_get_8m_c8",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 8,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 8,
+          "target_ops": 32,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 32,
+              "ok": 32,
+              "errors": 0,
+              "duration_s": 1.8379,
+              "ops_per_s": 17.41,
+              "mib_per_s": 139.292,
+              "latency_ms": {
+                "p50": 455.956,
+                "p95": 571.494,
+                "p99": 607.171,
+                "mean": 452.828,
+                "max": 607.171
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 4,
+          "rss_max_bytes": 53257175,
+          "rss_median_bytes": 53257175,
+          "cpu_max_pct": 13.26,
+          "cpu_median_pct": 13.26,
+          "resource_samples": 1
+        },
+        "large_get_8m_c32": {
+          "ops": 64,
+          "ok": 64,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 3.6733,
+          "ops_per_s": 17.42,
+          "mib_per_s": 139.383,
+          "latency_ms": {
+            "p50": 1713.875,
+            "p95": 2093.121,
+            "p99": 2168.636,
+            "mean": 1809.106,
+            "max": 2168.636
+          },
+          "time_capped": false,
+          "key": "large_get_8m_c32",
+          "scenario": "get",
+          "label": "GET object",
+          "size_label": "8 MiB",
+          "size_bytes": 8388608,
+          "concurrency": 32,
+          "bytes_per_op": 8388608,
+          "warmup_ops": 32,
+          "target_ops": 64,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 64,
+              "ok": 64,
+              "errors": 0,
+              "duration_s": 3.6733,
+              "ops_per_s": 17.42,
+              "mib_per_s": 139.383,
+              "latency_ms": {
+                "p50": 1713.875,
+                "p95": 2093.121,
+                "p99": 2168.636,
+                "mean": 1809.106,
+                "max": 2168.636
+              },
+              "time_capped": false
+            }
+          ],
+          "get_pool_per_thread": 2,
+          "rss_max_bytes": 119432806,
+          "rss_median_bytes": 98167685,
+          "cpu_max_pct": 23.28,
+          "cpu_median_pct": 12.86,
+          "resource_samples": 3
+        },
+        "list_1000_c1": {
+          "ops": 30,
+          "ok": 30,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.4014,
+          "ops_per_s": 74.73,
+          "mib_per_s": null,
+          "latency_ms": {
+            "p50": 12.79,
+            "p95": 19.013,
+            "p99": 20.255,
+            "mean": 13.378,
+            "max": 20.255
+          },
+          "time_capped": false,
+          "key": "list_1000_c1",
+          "scenario": "list",
+          "label": "ListObjectsV2 (1000 keys)",
+          "size_label": "1000 keys/page",
+          "size_bytes": 0,
+          "concurrency": 1,
+          "bytes_per_op": 0,
+          "warmup_ops": 2,
+          "target_ops": 30,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 30,
+              "ok": 30,
+              "errors": 0,
+              "duration_s": 0.4014,
+              "ops_per_s": 74.73,
+              "mib_per_s": null,
+              "latency_ms": {
+                "p50": 12.79,
+                "p95": 19.013,
+                "p99": 20.255,
+                "mean": 13.378,
+                "max": 20.255
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 30870077,
+          "rss_median_bytes": 30870077,
+          "cpu_max_pct": 49.49,
+          "cpu_median_pct": 49.49,
+          "resource_samples": 1
+        },
+        "list_1000_c8": {
+          "ops": 32,
+          "ok": 32,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.1707,
+          "ops_per_s": 187.42,
+          "mib_per_s": null,
+          "latency_ms": {
+            "p50": 35.684,
+            "p95": 58.3,
+            "p99": 68.131,
+            "mean": 38.355,
+            "max": 68.131
+          },
+          "time_capped": false,
+          "key": "list_1000_c8",
+          "scenario": "list",
+          "label": "ListObjectsV2 (1000 keys)",
+          "size_label": "1000 keys/page",
+          "size_bytes": 0,
+          "concurrency": 8,
+          "bytes_per_op": 0,
+          "warmup_ops": 8,
+          "target_ops": 32,
+          "time_cap_s": 4.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 32,
+              "ok": 32,
+              "errors": 0,
+              "duration_s": 0.1707,
+              "ops_per_s": 187.42,
+              "mib_per_s": null,
+              "latency_ms": {
+                "p50": 35.684,
+                "p95": 58.3,
+                "p99": 68.131,
+                "mean": 38.355,
+                "max": 68.131
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 30870077,
+          "rss_median_bytes": 30870077,
+          "cpu_max_pct": 49.49,
+          "cpu_median_pct": 49.49,
+          "resource_samples": 0
+        },
+        "multipart_15m": {
+          "ops": 4,
+          "ok": 4,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.8677,
+          "ops_per_s": 4.61,
+          "mib_per_s": 69.149,
+          "latency_ms": {
+            "p50": 196.549,
+            "p95": 271.767,
+            "p99": 271.767,
+            "mean": 217.04,
+            "max": 271.767
+          },
+          "time_capped": false,
+          "key": "multipart_15m",
+          "scenario": "mpu",
+          "label": "Multipart upload (3 x 5 MiB)",
+          "size_label": "15 MiB",
+          "size_bytes": 0,
+          "concurrency": 1,
+          "bytes_per_op": 15728640,
+          "warmup_ops": 1,
+          "target_ops": 4,
+          "time_cap_s": 10.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 4,
+              "ok": 4,
+              "errors": 0,
+              "duration_s": 0.8677,
+              "ops_per_s": 4.61,
+              "mib_per_s": 69.149,
+              "latency_ms": {
+                "p50": 196.549,
+                "p95": 271.767,
+                "p99": 271.767,
+                "mean": 217.04,
+                "max": 271.767
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 30870077,
+          "rss_median_bytes": 30870077,
+          "cpu_max_pct": 49.49,
+          "cpu_median_pct": 49.49,
+          "resource_samples": 0
+        },
+        "delete_c8": {
+          "ops": 1000,
+          "ok": 1000,
+          "errors": 0,
+          "error_samples": [],
+          "duration_s": 0.9061,
+          "ops_per_s": 1103.64,
+          "mib_per_s": null,
+          "latency_ms": {
+            "p50": 6.889,
+            "p95": 12.575,
+            "p99": 14.912,
+            "mean": 7.15,
+            "max": 26.058
+          },
+          "time_capped": false,
+          "key": "delete_c8",
+          "scenario": "delete",
+          "label": "DELETE object",
+          "size_label": "1 KiB keys",
+          "size_bytes": 1024,
+          "concurrency": 8,
+          "bytes_per_op": 0,
+          "warmup_ops": 0,
+          "target_ops": 1000,
+          "time_cap_s": 8.0,
+          "repeat_count": 1,
+          "repeats": [
+            {
+              "ops": 1000,
+              "ok": 1000,
+              "errors": 0,
+              "duration_s": 0.9061,
+              "ops_per_s": 1103.64,
+              "mib_per_s": null,
+              "latency_ms": {
+                "p50": 6.889,
+                "p95": 12.575,
+                "p99": 14.912,
+                "mean": 7.15,
+                "max": 26.058
+              },
+              "time_capped": false
+            }
+          ],
+          "rss_max_bytes": 26046628,
+          "rss_median_bytes": 26046628,
+          "cpu_max_pct": 14.69,
+          "cpu_median_pct": 14.69,
+          "resource_samples": 1
+        }
+      },
+      "resources": {
+        "sampler_method": "docker stats --no-stream back-to-back (MemUsage working set + CPUPerc over the CLI's ~1 s window; ~1.5-2 s per sample, identical for both servers)",
+        "sampler_interval_s": "~1.5-2 s per docker-stats sample (back-to-back calls with 0.1 s gap; each call \u22481.1 s + VM stats latency)",
+        "before": {
+          "vm_rss_bytes": 11145216,
+          "docker_stats": {
+            "mem_usage_raw": "5.629MiB / 1GiB",
+            "mem_bytes": 5902434,
+            "limit_bytes": 1073741824,
+            "mem_perc": "0.55%",
+            "cpu_pct": 0.0,
+            "pids": 7,
+            "net_io": "2.04kB / 943B",
+            "block_io": "0B / 0B",
+            "raw": {
+              "BlockIO": "0B / 0B",
+              "CPUPerc": "0.00%",
+              "Container": "local-s3-bench",
+              "ID": "1927a8db1694",
+              "MemPerc": "0.55%",
+              "MemUsage": "5.629MiB / 1GiB",
+              "Name": "local-s3-bench",
+              "NetIO": "2.04kB / 943B",
+              "PIDs": "7"
+            }
+          },
+          "cpu_pct_cgroup_2s": 0.754
+        },
+        "during": {
+          "samples": 17,
+          "rss_max_bytes": 119432806,
+          "rss_median_bytes": 26046628,
+          "cpu_max_pct": 94.33,
+          "cpu_median_pct": 38.19
+        },
+        "after": {
+          "vm_rss_bytes": 17162240,
+          "vm_hwm_bytes": 21241856,
+          "docker_stats": {
+            "mem_usage_raw": "24.84MiB / 1GiB",
+            "mem_bytes": 26046628,
+            "limit_bytes": 1073741824,
+            "mem_perc": "2.43%",
+            "cpu_pct": 0.0,
+            "pids": 28,
+            "net_io": "1.37GB / 1.32GB",
+            "block_io": "0B / 0B",
+            "raw": {
+              "BlockIO": "0B / 0B",
+              "CPUPerc": "0.00%",
+              "Container": "local-s3-bench",
+              "ID": "1927a8db1694",
+              "MemPerc": "2.43%",
+              "MemUsage": "24.84MiB / 1GiB",
+              "Name": "local-s3-bench",
+              "NetIO": "1.37GB / 1.32GB",
+              "PIDs": "28"
+            }
+          }
+        },
+        "samples": [
+          {
+            "t": 1798395295.0042825,
+            "rss_bytes": 13746831,
+            "cpu_pct": 42.66,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395296.5791092,
+            "rss_bytes": 15036580,
+            "cpu_pct": 17.31,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395298.5938,
+            "rss_bytes": 16986931,
+            "cpu_pct": 33.26,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395300.5986886,
+            "rss_bytes": 19084083,
+            "cpu_pct": 38.19,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395302.5932937,
+            "rss_bytes": 23184015,
+            "cpu_pct": 39.5,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395304.6063762,
+            "rss_bytes": 25176310,
+            "cpu_pct": 28.35,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395306.6090095,
+            "rss_bytes": 25386025,
+            "cpu_pct": 57.32,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395308.6303945,
+            "rss_bytes": 26759660,
+            "cpu_pct": 45.88,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395310.666381,
+            "rss_bytes": 25375539,
+            "cpu_pct": 83.77,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395312.672432,
+            "rss_bytes": 25092424,
+            "cpu_pct": 88.31,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395314.6858358,
+            "rss_bytes": 26256343,
+            "cpu_pct": 94.33,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395316.6878057,
+            "rss_bytes": 28458353,
+            "cpu_pct": 82.65,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395318.679456,
+            "rss_bytes": 53257175,
+            "cpu_pct": 13.26,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395320.7176857,
+            "rss_bytes": 95640617,
+            "cpu_pct": 23.28,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395322.754414,
+            "rss_bytes": 119432806,
+            "cpu_pct": 12.59,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395324.7643251,
+            "rss_bytes": 98167685,
+            "cpu_pct": 12.86,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395326.7686782,
+            "rss_bytes": 30870077,
+            "cpu_pct": 49.49,
+            "source": "docker stats"
+          },
+          {
+            "t": 1798395328.7841916,
+            "rss_bytes": 26046628,
+            "cpu_pct": 14.69,
+            "source": "docker stats"
+          }
+        ]
+      },
+      "ok": true
+    }
+  },
+  "warnings": []
+}

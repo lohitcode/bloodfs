@@ -1,0 +1,6 @@
+# Local build artifacts that belong in Docker images, not the source tree.
+**/node_modules/
+**/target/
+**/build/
+**/__pycache__/
+**/.venv/

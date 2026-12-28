@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// S3 XML helpers: escaping via pkg/xml, a small DOM built on pkg/xml's incremental scanner,
+/// and response builders. S3 request bodies are small (<= a few MiB), so we parse them whole.
+namespace core
+
+/// Escapes text for an XML element body (escapes & < > and CR).
+pub fn xml_escape(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 8)
+    xml.escape_text(mut out, s)
+    out.to_str() ?? ""
+}
+
+/// Escapes text for a double-quoted XML attribute.
+pub fn xml_escape_attr(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 8)
+    xml.escape_attr(mut out, s)
+    out.to_str() ?? ""
+}
+
+@derive(std.Eq)
+pub struct XmlNode {
+    pub name: str
+    pub text: str
+    pub children: Vec<XmlNode>
+}
+
+priv enum XmlTok {
+    Start { qname: str, local: str }
+    End { qname: str, local: str }
+    Empty { local: str }
+    Text { text: str }
+}
+
+priv fn xml_tokens(input: str) -> Option<Vec<XmlTok>> {
+    try {
+        let toks: Vec<XmlTok> = []
+        let s: xml.Scanner = xml.Scanner.new()
+        let bytes: Vec<u8> = std.bytes.of_str(input)
+        let start_off: u64 = if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { 3 } else { 0 }
+        s.push(bytes.view_of()[start_off..bytes.len()])
+        s.finish()
+        loop {
+            let step: xml.Step = s.next()?
+            match step {
+                .Token { token } => {
+                    let kind: xml.TokenKind = token.kind
+                    if kind is .StartTag {
+                        let qname: str = std.bytes.to_str(token.qualified(s.buffer()))?
+                        let local: str = std.bytes.to_str(token.local(s.buffer()))?
+                        toks.push(.Start { qname, local })
+                    } else if kind is .EndTag {
+                        let qname: str = std.bytes.to_str(token.qualified(s.buffer()))?
+                        let local: str = std.bytes.to_str(token.local(s.buffer()))?
+                        toks.push(.End { qname, local })
+                    } else if kind is .EmptyTag {
+                        let local: str = std.bytes.to_str(token.local(s.buffer()))?
+                        toks.push(.Empty { local })
+                    } else if kind is .Text {
+                        let decoded: str = xml.decode(token.content(s.buffer()))
+                        if !decoded.trim().is_empty() {
+                            toks.push(.Text { text: decoded })
+                        }
+                    } else if kind is .Cdata {
+                        let cdata: str = std.bytes.to_str(token.content(s.buffer()))?
+                        toks.push(.Text { text: cdata })
+                    }
+                }
+                .NeedMore => return .None
+                .Eof => break
+            }
+        }
+        .Some(toks)
+    } catch {
+        _ => .None
+    }
+}
+
+priv fn parse_node(toks: Vec<XmlTok>, idx: u64, depth: u64) -> Option<(XmlNode, u64)> {
+    if depth > 32u64 || idx >= toks.len() { return .None }
+    match toks[idx] {
+        .Start { qname, local } => {
+            let node_qname: str = qname.clone()
+            let node_name: str = local.clone()
+            let text: str = ""
+            let children: Vec<XmlNode> = []
+            let i: u64 = idx + 1
+            loop {
+                if i >= toks.len() { return .None }
+                match toks[i] {
+                    .End { qname: eqname, .. } => {
+                        if eqname == node_qname {
+                            return .Some((XmlNode { name: node_name.clone(), text, children }, i + 1))
+                        }
+                        return .None
+                    }
+                    .Text { text: t } => { text.push(t); i += 1 }
+                    .Empty { local: elocal } => {
+                        children.push(XmlNode { name: elocal.clone(), text: "", children: [] })
+                        i += 1
+                    }
+                    .Start { .. } => {
+                        if parse_node(toks, i, depth + 1) is .Some(pair) {
+                            let (child, next) = pair
+                            children.push(child)
+                            i = next
+                        } else {
+                            return .None
+                        }
+                    }
+                }
+            }
+        }
+        .Empty { local } => .Some((XmlNode { name: local.clone(), text: "", children: [] }, idx + 1)),
+        _ => .None
+    }
+}
+
+/// Parses an XML document and returns its root element. Local names drop namespace prefixes
+/// while start/end tags must match by qualified name. Leading UTF-8 BOM is stripped.
+/// Entities are decoded; comments/PIs/declarations/CDATA are handled by pkg/xml.
+pub fn xml_parse(input: str) -> Option<XmlNode> {
+    if xml_tokens(input) is .Some(toks) {
+        if toks.len() == 0 { return .None }
+        if parse_node(toks, 0, 0) is .Some(pair) {
+            let (root, next) = pair
+            if next != toks.len() { return .None }
+            return .Some(root)
+        }
+    }
+    .None
+}
+
+/// First direct child with the given local name.
+pub fn xml_child(node: XmlNode, name: str) -> Option<XmlNode> {
+    for c in node.children {
+        if c.name == name { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// All direct children with the given local name (document order).
+pub fn xml_children(node: XmlNode, name: str) -> Vec<XmlNode> {
+    let out: Vec<XmlNode> = []
+    for c in node.children {
+        if c.name == name { out.push(c.clone()) }
+    }
+    out
+}
+
+/// Trimmed text of a direct child, if present.
+pub fn xml_child_text(node: XmlNode, name: str) -> Option<str> {
+    if xml_child(node, name) is .Some(c) { return .Some(c.text.trim().clone()) }
+    .None
+}

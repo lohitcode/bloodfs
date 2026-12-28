@@ -1,0 +1,780 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// HTML escaping helpers and the server-rendered console page shell (internal surface).
+/// The page is a static semantic Clean Workbench skeleton; the embedded app.js fills dynamic data
+/// over /api/* using DOM APIs only. Every dynamic value interpolated here goes through
+/// html_escape/attr_escape.
+namespace bloodfs
+
+/// Escapes text for HTML element bodies and attribute values: & < > " '.
+pub fn html_escape(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Escapes a value for a quoted HTML attribute (single or double quotes).
+pub fn attr_escape(s: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let bytes: Vec<u8> = std.bytes.of_str(s)
+    for b in bytes {
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else if b == '\n' {
+            out.push_str("&#10;")
+        } else if b == '\r' {
+            out.push_str("&#13;")
+        } else if b == '\t' {
+            out.push_str("&#9;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Base64 SHA-256 of the inline theme bootstrap script, used for the CSP `script-src` hash.
+pub fn theme_script_hash() -> str {
+    core.base64_encode(core.sha256_raw(std.bytes.of_str(THEME_SCRIPT)))
+}
+
+/// Content-Security-Policy for the console HTML document. Only the inline theme script is allowed
+/// by hash; everything else is same-origin (no CDNs, no inline styles, no inline handlers).
+pub fn ui_page_csp() -> str {
+    "default-src 'none'; script-src 'self' 'sha256-${theme_script_hash()}'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}
+
+/// CSP for asset and API responses (nothing may be loaded or framed).
+pub fn ui_plain_csp() -> str {
+    "default-src 'none'; frame-ancestors 'none'; sandbox"
+}
+
+/// Renders the console HTML shell with server-side branding, profile, region and versions.
+pub fn render_app_page(cfg: Config) -> str {
+    render_app_page_with_csrf(cfg, "".clone())
+}
+
+/// Renders the console HTML shell with a per-process CSRF token embedded in a meta tag.
+pub fn render_app_page_with_csrf(cfg: Config, csrf_token: str) -> str {
+    let version: str = html_escape(core.BUILD_VERSION)
+    let blood: str = html_escape(core.BLOOD_VERSION)
+    let profile: str = html_escape(core.profile_name(cfg.profile))
+    let region_name: str = html_escape(core.effective_region(cfg.profile, cfg.signing_region))
+    let api_port: str = "${cfg.port}"
+    let ui_port: str = "${cfg.ui_port}"
+    let csrf: str = html_escape(csrf_token)
+    let page: str = PAGE_TEMPLATE.replace("{{THEME_SCRIPT}}", THEME_SCRIPT.clone())
+    let page2: str = page.replace("{{VERSION}}", version)
+    let page3: str = page2.replace("{{BLOOD}}", blood)
+    let page4: str = page3.replace("{{PROFILE}}", profile)
+    let page5: str = page4.replace("{{REGION}}", region_name)
+    let page6: str = page5.replace("{{API_PORT}}", api_port)
+    let page7: str = page6.replace("{{UI_PORT}}", ui_port)
+    page7.replace("{{CSRF_TOKEN}}", csrf)
+}
+
+/// Minimal standalone 404 page for unknown non-API paths.
+pub fn render_not_found_page() -> str {
+    r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>404 — bloodfs console</title>
+<style>
+body{margin:0;min-height:100vh;background:#09090b;color:#fafafa;font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",system-ui,sans-serif;padding:40px 24px}
+@media (prefers-color-scheme:light){body{background:#fafafa;color:#09090b}}
+main{max-width:640px;margin:0 auto;border:1px solid #27272a;border-radius:8px;background:#18181b;padding:32px}
+@media (prefers-color-scheme:light){main{border-color:#e4e4e7;background:#ffffff}}
+.k{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12px;font-weight:500;color:#92929c;margin:0 0 12px}
+@media (prefers-color-scheme:light){.k{color:#63636b}}
+h1{margin:0 0 12px;font-size:clamp(32px,5vw,48px);font-weight:600;line-height:1.1;letter-spacing:-.03em}
+p{margin:0 0 10px;font-size:14px;line-height:1.6;color:#a1a1aa;max-width:65ch}
+@media (prefers-color-scheme:light){p{color:#52525b}}
+a{color:#f87171;text-underline-offset:3px}
+@media (prefers-color-scheme:light){a{color:#b91c1c}}
+code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:13px;padding:1px 5px;border-radius:4px;background:rgba(128,128,128,.16)}
+</style>
+</head>
+<body>
+<main>
+<p class="k">404 · Not found</p>
+<h1>Nothing here.</h1>
+<p>That path does not exist on the bloodfs console. The console lives at <a href="/">/</a>.</p>
+<p>The S3/R2 API is served on its own port, not here — open <code>Connect &amp; Keys</code> in the console for the endpoint URL.</p>
+</main>
+</body>
+</html>
+"##
+}
+
+const PAGE_TEMPLATE: str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<meta name="bloodfs-csrf" content="{{CSRF_TOKEN}}">
+<title>bloodfs · local S3/R2 console</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<script>{{THEME_SCRIPT}}</script>
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body>
+<div class="boot-loader" id="boot-loader" role="status" aria-live="polite">
+  <span class="boot-loader-mark" aria-hidden="true"></span>
+  <span class="boot-loader-brand">bloodfs</span>
+  <span class="boot-loader-label">Loading console…</span>
+</div>
+<a class="skip-link" href="#main">Skip to main content</a>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <button type="button" class="btn btn-secondary btn-sm pane-toggle-btn" id="sidebar-toggle" aria-expanded="true" aria-controls="workbench-sidebar" aria-label="Toggle buckets panel" title="Toggle buckets panel">
+      <span class="pane-toggle-icon" id="sidebar-toggle-icon" data-icon="panel-left" aria-hidden="true"><svg class="icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>
+      </svg></span>
+      <span class="pane-toggle-label">Buckets</span>
+    </button>
+    <a class="wordmark" href="/browse">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>bloodfs</span>
+    </a>
+    <span class="topbar-meta" id="wb-meta">
+      <span class="status-dot" id="wb-status-dot" aria-hidden="true"></span>
+      <span id="wb-meta-text">:{{API_PORT}} · {{PROFILE}} · {{REGION}}</span>
+    </span>
+  </div>
+  <div class="topbar-right">
+    <div class="control-inline topbar-theme">
+      <label class="sr-only" for="theme-select">Color theme</label>
+      <div class="select-wrap select-wrap-inline">
+        <select class="input select-inline" id="theme-select" aria-label="Color theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+    </div>
+    <button type="button" class="btn btn-secondary btn-sm pane-toggle-btn topbar-inspector-btn" id="inspector-toggle" aria-expanded="true" aria-controls="workbench-inspector" aria-label="Toggle inspector panel" title="Toggle inspector panel">
+      <span class="pane-toggle-label">Inspector</span>
+      <span class="pane-toggle-icon" id="inspector-toggle-icon" data-icon="panel-right" aria-hidden="true"><svg class="icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>
+      </svg></span>
+    </button>
+  </div>
+</header>
+
+<div class="drawer-backdrop" id="drawer-backdrop" hidden></div>
+
+<div class="workbench" id="workbench">
+  <!-- ============================== Left Sidebar ============================== -->
+  <aside class="wb-sidebar" id="workbench-sidebar" aria-label="Buckets and navigation">
+    <div class="drawer-mobile-head">
+      <span class="micro">Workspace</span>
+      <button type="button" class="btn btn-secondary btn-sm" id="sidebar-close" aria-label="Close sidebar">Close</button>
+    </div>
+
+    <div class="sidebar-endpoint">
+      <div class="endpoint-strip">
+        <code class="endpoint-strip-url" id="sidebar-endpoint" title="http://127.0.0.1:{{API_PORT}}">http://127.0.0.1:{{API_PORT}}</code>
+        <button type="button" class="link-action link-action-sm" id="sidebar-copy-endpoint" aria-label="Copy API endpoint">Copy</button>
+      </div>
+      <p class="sidebar-stats mono" id="sidebar-stats">0 buckets · 0 objects · 0 B</p>
+    </div>
+
+    <div class="sidebar-buckets">
+      <div class="sidebar-section-head">
+        <h2 class="section-label" id="buckets-heading">Buckets <span class="count" id="bucket-count">0</span></h2>
+        <button type="button" class="btn btn-secondary btn-xs" id="toggle-create-bucket" aria-expanded="false" aria-controls="create-bucket-form">+ New</button>
+      </div>
+
+      <form id="create-bucket-form" class="create-bucket-form" novalidate hidden>
+        <div class="field">
+          <label for="new-bucket-name">New bucket name</label>
+          <input class="input mono" id="new-bucket-name" name="name" type="text" autocomplete="off" spellcheck="false" placeholder="my-bucket" aria-describedby="new-bucket-hint new-bucket-error">
+        </div>
+        <p class="hint" id="new-bucket-hint">3–63 chars: lowercase letters, digits, dots, hyphens.</p>
+        <p class="form-error" id="new-bucket-error" role="alert" hidden></p>
+        <div class="btn-group">
+          <button class="btn btn-primary btn-sm" type="submit">Create</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="cancel-create-bucket">Cancel</button>
+        </div>
+      </form>
+
+      <div class="sidebar-controls">
+        <input class="input input-compact" id="bucket-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search buckets…" aria-label="Search buckets">
+        <div class="sort-row">
+          <div class="select-wrap sort-row-field">
+            <select class="input input-compact" id="bucket-sort" aria-label="Sort buckets by">
+              <option value="name" selected>Name</option>
+              <option value="created">Created</option>
+              <option value="objects">Objects</option>
+              <option value="size">Size</option>
+            </select>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm sort-dir-btn" id="bucket-sort-dir" aria-label="Sort direction: ascending — click to sort descending" title="Ascending — click to flip">
+            <span class="sort-dir-icon" data-icon aria-hidden="true"><svg class="icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></span>
+          </button>
+        </div>
+      </div>
+
+      <ul class="bucket-list" id="bucket-list" aria-label="Buckets"></ul>
+
+      <div class="sidebar-empty" id="bucket-empty" hidden>
+        <p class="empty-title">No buckets yet</p>
+        <p class="hint">Click <strong>+ New</strong> above to create one.</p>
+      </div>
+      <div class="sidebar-empty" id="bucket-no-match" hidden>
+        <p class="hint">No matching buckets.</p>
+      </div>
+    </div>
+
+    <nav class="sidebar-nav" aria-label="Console sections">
+      <div class="sidebar-tablist" role="tablist" aria-orientation="vertical" aria-label="Console sections" id="tabs">
+        <button type="button" class="nav-tab" role="tab" id="tab-browse" data-tab="browse" aria-selected="true" aria-controls="panel-browse" tabindex="0">
+          <span class="nav-tab-label">Objects</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-logs" data-tab="logs" aria-selected="false" aria-controls="panel-logs" tabindex="-1">
+          <span class="nav-tab-label">Activity</span>
+          <span class="error-pill" id="log-tab-count" hidden>0</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-keys" data-tab="keys" aria-selected="false" aria-controls="panel-keys" tabindex="-1">
+          <span class="nav-tab-label">Connect &amp; Keys</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" id="tab-settings" data-tab="settings" aria-selected="false" aria-controls="panel-settings" tabindex="-1">
+          <span class="nav-tab-label">Bucket Settings</span>
+        </button>
+      </div>
+    </nav>
+
+    <footer class="sidebar-footer">
+      <span class="mono sidebar-version" id="sidebar-version">v{{VERSION}} · blood {{BLOOD}}</span>
+      <span class="sidebar-fine">local dev / CI only · console :{{UI_PORT}}</span>
+    </footer>
+  </aside>
+
+  <div class="resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize buckets sidebar" aria-valuemin="200" aria-valuemax="420" aria-valuenow="272"></div>
+
+  <!-- ============================== Main Workspace ============================== -->
+  <main class="wb-main" id="main" tabindex="-1">
+    <noscript>
+      <div class="empty">
+        <p class="empty-title">JavaScript is required for the interactive console</p>
+        <p>The bloodfs S3/R2 API on port {{API_PORT}} works without JavaScript. Enable JavaScript to browse buckets, edit CORS rules and watch the live request log.</p>
+      </div>
+    </noscript>
+
+    <!-- Objects Pane -->
+    <section id="panel-browse" class="tab-panel" role="tabpanel" aria-labelledby="tab-browse" tabindex="0">
+      <div class="pane-head">
+        <div class="pane-head-title">
+          <h1 class="pane-title" id="objects-heading">Objects</h1>
+          <p class="pane-subtitle mono" id="objects-header-meta">Select or create a bucket</p>
+        </div>
+        <div class="btn-group" id="objects-toolbar" hidden>
+          <button type="button" class="btn btn-primary btn-sm" id="upload-toggle" aria-expanded="false" aria-controls="upload-drawer">+ Upload</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="objects-refresh">Refresh</button>
+        </div>
+      </div>
+
+      <div id="browse-empty" class="empty">
+        <p class="empty-title">Select or create a bucket</p>
+        <p>Pick a bucket in the sidebar or click <strong>+ New</strong> to browse objects, upload files, and inspect metadata.</p>
+        <p class="hint">CLI quickstart: <code class="inline-code">aws --endpoint-url http://127.0.0.1:{{API_PORT}} s3 mb s3://my-bucket</code></p>
+      </div>
+
+      <div id="browse-content" class="object-card" hidden>
+        <div id="upload-drawer" class="upload-drawer" hidden>
+          <div class="upload-drawer-head">
+            <span class="section-label">Upload to <span class="mono" id="upload-target-prefix">/</span></span>
+            <button type="button" class="link-action link-action-sm" id="upload-drawer-close">Close</button>
+          </div>
+          <div class="action-row">
+            <div class="field">
+              <label for="upload-input">Choose files (or drag &amp; drop onto this pane)</label>
+              <input class="input" id="upload-input" type="file" multiple aria-describedby="upload-status">
+            </div>
+            <span class="hint" id="upload-status" role="status" aria-live="polite"></span>
+          </div>
+          <details class="fold">
+            <summary>New text object</summary>
+            <form id="new-object-form" class="stack" novalidate>
+              <div class="field">
+                <label for="new-object-key">Key</label>
+                <input class="input mono" id="new-object-key" type="text" autocomplete="off" spellcheck="false" placeholder="notes/hello.txt">
+              </div>
+              <div class="field">
+                <label for="new-object-body">Content (stored as text/plain; charset=utf-8)</label>
+                <textarea class="input mono" id="new-object-body" rows="4" spellcheck="false" placeholder="Hello from bloodfs"></textarea>
+              </div>
+              <div class="row-between">
+                <button class="btn btn-primary btn-sm" type="submit">Create object</button>
+                <span class="form-error" id="new-object-error" role="alert"></span>
+              </div>
+            </form>
+          </details>
+        </div>
+
+        <div class="browse-toolbar">
+          <div class="browse-toolbar-row">
+            <nav class="breadcrumbs" id="breadcrumbs" aria-label="Object prefix"></nav>
+            <div class="toolbar-spacer"></div>
+            <label class="check" for="flat-toggle"><input type="checkbox" id="flat-toggle"> Flat view</label>
+          </div>
+          <div class="browse-toolbar-row browse-filter-row">
+            <div class="field field-grow">
+              <label class="sr-only" for="object-search">Search objects in this bucket</label>
+              <input class="input input-compact" id="object-search" type="search" autocomplete="off" spellcheck="false" placeholder="Search objects by key…" aria-label="Search objects">
+            </div>
+            <div class="field field-sort">
+              <label class="sr-only" for="object-sort">Sort objects by</label>
+              <div class="sort-row">
+                <div class="select-wrap sort-row-field">
+                  <select class="input input-compact" id="object-sort" aria-label="Sort objects by">
+                    <option value="modified" selected>Modified</option>
+                    <option value="created">Created</option>
+                    <option value="name">Name</option>
+                    <option value="size">Size</option>
+                    <option value="type">Type</option>
+                  </select>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm sort-dir-btn" id="object-sort-dir" aria-label="Sort direction: descending — click to sort ascending" title="Descending — click to flip">
+                  <span class="sort-dir-icon" data-icon aria-hidden="true"><svg class="icon-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg></span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-wrap" id="objects-table">
+          <table class="table objects-table">
+            <caption class="sr-only" id="objects-caption">Objects</caption>
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col" class="num">Size</th>
+                <th scope="col" class="col-opt">Modified</th>
+                <th scope="col" class="col-opt-lg">Created</th>
+                <th scope="col" class="col-opt">Type</th>
+                <th scope="col" class="num">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="objects-body"></tbody>
+          </table>
+        </div>
+
+        <div class="empty" id="objects-empty" hidden>
+          <p class="empty-title">Nothing here yet</p>
+          <p>Click <strong>+ Upload</strong>, drag files onto this workspace, or create a text object.</p>
+        </div>
+
+        <div class="empty" id="objects-no-match" hidden>
+          <p class="empty-title">No matching objects</p>
+          <p>Try a different search term or clear the search box.</p>
+          <button type="button" class="btn btn-secondary btn-sm" id="object-search-clear">Clear search</button>
+        </div>
+
+        <nav class="pager" id="objects-pager" aria-label="Object list pagination" hidden>
+          <p class="micro pager-summary" id="objects-page-summary" aria-live="polite"></p>
+          <div class="pager-controls">
+            <button class="btn btn-secondary btn-sm" type="button" id="objects-page-prev" aria-label="Previous page">Previous</button>
+            <div class="pager-numbers" id="objects-page-numbers" role="group" aria-label="Page numbers"></div>
+            <button class="btn btn-secondary btn-sm" type="button" id="objects-page-next" aria-label="Next page">Next</button>
+            <label class="pager-size" for="objects-page-size">
+              <span class="micro">Rows per page</span>
+              <span class="select-wrap select-wrap-inline">
+                <select class="input select-inline" id="objects-page-size">
+                  <option value="10" selected>10</option>
+                  <option value="25">25</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+              </span>
+            </label>
+          </div>
+        </nav>
+
+        <div class="browse-footer">
+          <p class="micro" id="objects-summary" aria-live="polite">Loading objects…</p>
+          <p class="micro is-warn" id="objects-truncated" hidden>Showing the first 2,000 entries — enable prefix filtering or narrow the path.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Activity Pane -->
+    <section id="panel-logs" class="tab-panel" role="tabpanel" aria-labelledby="tab-logs" tabindex="0" hidden>
+      <div class="pane-head">
+        <div class="pane-head-title">
+          <h2 class="pane-title">Activity</h2>
+          <p class="pane-subtitle">S3 API requests on port <span class="mono">{{API_PORT}}</span>, newest first</p>
+        </div>
+        <div class="btn-group">
+          <span class="poll-status" id="log-status"><span class="dot" aria-hidden="true"></span> Connecting…</span>
+          <button class="btn btn-secondary btn-sm" type="button" id="log-pause" aria-pressed="false">Pause</button>
+          <button class="btn btn-secondary btn-sm" type="button" id="log-clear">Clear view</button>
+        </div>
+      </div>
+
+      <div class="stats" aria-label="Server request counters">
+        <div class="stat"><span class="stat-label">Requests</span><span class="stat-value" id="stat-requests">0</span></div>
+        <div class="stat"><span class="stat-label">Bytes in</span><span class="stat-value" id="stat-bytes-in">0 B</span></div>
+        <div class="stat"><span class="stat-label">Bytes out</span><span class="stat-value" id="stat-bytes-out">0 B</span></div>
+        <div class="stat"><span class="stat-label">Buffered</span><span class="stat-value" id="stat-rows">0</span></div>
+        <div class="stat"><span class="stat-label">Started</span><span class="stat-value stat-value-sm" id="stat-started">—</span></div>
+      </div>
+
+      <div class="toolbar" id="log-filter-bar">
+        <div class="btn-group" role="group" aria-label="Filter log entries" id="log-filter-group">
+          <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-log-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-log-filter="errors" aria-pressed="false">Errors</button>
+          <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-log-filter="cors" aria-pressed="false">CORS / OPTIONS</button>
+          <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-log-filter="multipart" aria-pressed="false">Multipart</button>
+          <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-log-filter="bucket" aria-pressed="false">Bucket</button>
+        </div>
+        <div class="field field-log-bucket">
+          <label class="sr-only" for="log-bucket-filter">Filter by bucket</label>
+          <div class="select-wrap select-wrap-inline">
+            <select class="input select-inline" id="log-bucket-filter" aria-label="Filter log entries by bucket">
+              <option value="">All buckets</option>
+            </select>
+          </div>
+        </div>
+        <div class="toolbar-spacer"></div>
+        <span class="micro" id="log-filter-count" aria-live="polite">0 buffered rows</span>
+      </div>
+
+      <p class="sr-only" id="log-live" aria-live="polite" role="status"></p>
+
+      <div class="table-wrap" id="log-table-wrap" hidden>
+        <table class="table log-table" id="log-table">
+          <caption class="sr-only">Live S3 request log, newest first</caption>
+          <thead>
+            <tr>
+              <th scope="col" class="num">Seq</th>
+              <th scope="col">Time</th>
+              <th scope="col">Method</th>
+              <th scope="col">Path</th>
+              <th scope="col" class="num">Status</th>
+              <th scope="col" class="num">Bytes</th>
+              <th scope="col" class="num">ms</th>
+              <th scope="col">Request ID</th>
+              <th scope="col">Error</th>
+            </tr>
+          </thead>
+          <tbody id="log-body"></tbody>
+        </table>
+      </div>
+
+      <nav class="pager" id="log-pager" aria-label="Activity log pagination" hidden>
+        <p class="micro pager-summary" id="log-page-summary" aria-live="polite"></p>
+        <div class="pager-controls">
+          <button class="btn btn-secondary btn-sm" type="button" id="log-page-prev" aria-label="Previous page">Previous</button>
+          <div class="pager-numbers" id="log-page-numbers" role="group" aria-label="Page numbers"></div>
+          <button class="btn btn-secondary btn-sm" type="button" id="log-page-next" aria-label="Next page">Next</button>
+          <label class="pager-size" for="log-page-size">
+            <span class="micro">Rows per page</span>
+            <span class="select-wrap select-wrap-inline">
+              <select class="input select-inline" id="log-page-size">
+                <option value="10" selected>10</option>
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </span>
+          </label>
+        </div>
+      </nav>
+
+      <div class="empty" id="log-empty">
+        <p class="empty-title">No S3 requests yet</p>
+        <p>Point a client at the API port — for example <code class="inline-code">aws --endpoint-url http://127.0.0.1:{{API_PORT}} s3 ls</code> — and requests appear here within a second.</p>
+      </div>
+    </section>
+
+    <!-- Connect & Keys Pane -->
+    <section id="panel-keys" class="tab-panel" role="tabpanel" aria-labelledby="tab-keys" tabindex="0" hidden>
+      <div class="pane-head">
+        <div class="pane-head-title">
+          <h2 class="pane-title">Connect &amp; Keys</h2>
+          <p class="pane-subtitle">Endpoint, credentials, presigned URLs, and client snippets</p>
+        </div>
+      </div>
+
+      <div class="rule-grid cols-2">
+        <article class="cell" aria-labelledby="endpoint-heading">
+          <h3 class="section-label" id="endpoint-heading">Endpoint</h3>
+          <p class="hint">Point any S3-compatible client at this URL using path-style addressing. The API port speaks only standard S3/R2.</p>
+          <div class="copy-row">
+            <code class="value" id="endpoint-value">http://127.0.0.1:{{API_PORT}}</code>
+            <button class="btn btn-secondary btn-sm" type="button" id="copy-endpoint">Copy</button>
+          </div>
+          <dl class="meta-grid" id="endpoint-meta"></dl>
+        </article>
+        <article class="cell" aria-labelledby="creds-heading">
+          <h3 class="section-label" id="creds-heading">Credentials</h3>
+          <p class="hint">Configured via <code class="inline-code">--access-key</code> / <code class="inline-code">--secret-key</code> or <code class="inline-code">BLOODFS_ACCESS_KEY</code> / <code class="inline-code">BLOODFS_SECRET_KEY</code>. Never expose this console port publicly.</p>
+          <div class="cred-row">
+            <div class="cred">
+              <span class="cred-label" id="access-key-label">Access key</span>
+              <code class="value" id="access-key-value" aria-labelledby="access-key-label">••••••••••••</code>
+              <div class="btn-group">
+                <button class="link-action" type="button" id="toggle-access" aria-pressed="false">Reveal</button>
+                <button class="link-action" type="button" id="copy-access">Copy</button>
+              </div>
+            </div>
+            <div class="cred">
+              <span class="cred-label" id="secret-key-label">Secret key</span>
+              <code class="value" id="secret-key-value" aria-labelledby="secret-key-label">••••••••••••</code>
+              <div class="btn-group">
+                <button class="link-action" type="button" id="toggle-secret" aria-pressed="false">Reveal</button>
+                <button class="link-action" type="button" id="copy-secret">Copy</button>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <article class="block" aria-labelledby="presign-heading">
+        <div class="block-head">
+          <h3 class="section-label" id="presign-heading">Presigned URL generator</h3>
+        </div>
+        <p class="hint">Signs a temporary URL locally with AWS Signature Version 4 (S3 variant). Expiry is clamped to 1–604800 seconds (7 days).</p>
+        <form id="presign-form" class="toolbar toolbar-wrap mt-12" novalidate>
+          <div class="field field-select">
+            <label for="presign-bucket">Bucket</label>
+            <div class="select-wrap">
+              <select class="input" id="presign-bucket"></select>
+            </div>
+          </div>
+          <div class="field field-grow">
+            <label for="presign-key">Object key</label>
+            <input class="input mono" id="presign-key" type="text" autocomplete="off" spellcheck="false" placeholder="hello.txt">
+          </div>
+          <div class="field field-select">
+            <label for="presign-method">Method</label>
+            <div class="select-wrap">
+              <select class="input" id="presign-method">
+                <option value="GET">GET (download)</option>
+                <option value="PUT">PUT (upload)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field field-narrow">
+            <label for="presign-expires">Expires (s)</label>
+            <input class="input" id="presign-expires" type="number" min="1" max="604800" step="1" value="300" inputmode="numeric">
+          </div>
+          <div class="field field-grow">
+            <label for="presign-host">Public / signing host (optional)</label>
+            <input class="input mono" id="presign-host" type="text" autocomplete="off" spellcheck="false" placeholder="default endpoint host:port">
+          </div>
+          <button class="btn btn-primary" type="submit">Generate URL</button>
+        </form>
+        <p class="form-error mt-12" id="presign-error" role="alert" hidden></p>
+        <div id="presign-result" class="presign-result" hidden>
+          <div class="snippet-head">
+            <h4>Presigned <span id="presign-result-method">GET</span> URL</h4>
+            <div class="btn-group">
+              <button class="btn btn-secondary btn-sm" type="button" id="presign-copy">Copy URL</button>
+              <a class="btn btn-secondary btn-sm" id="presign-open" href="#" target="_blank" rel="noopener noreferrer" hidden>Open in new tab</a>
+            </div>
+          </div>
+          <textarea class="input mono url-field" id="presign-url" readonly rows="3" aria-label="Generated presigned URL" spellcheck="false"></textarea>
+          <p class="micro mt-12" id="presign-meta"></p>
+        </div>
+      </article>
+
+      <section class="block" aria-labelledby="snippets-heading">
+        <div class="block-head">
+          <h3 class="section-label" id="snippets-heading">Client snippets</h3>
+        </div>
+        <p class="hint">Copy-ready client configuration generated from the current endpoint, profile and credentials.</p>
+        <div id="snippets-list" class="snippet-list"></div>
+      </section>
+    </section>
+
+    <!-- Bucket Settings Pane -->
+    <section id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+      <div class="pane-head">
+        <div class="pane-head-title">
+          <h2 class="pane-title">Bucket Settings</h2>
+          <p class="pane-subtitle">Profile limits, CORS rules, multipart uploads, and danger zone</p>
+        </div>
+      </div>
+
+      <div class="rule-grid cols-2">
+        <article class="cell" aria-labelledby="profile-heading">
+          <h3 class="section-label" id="profile-heading">Profile &amp; limits</h3>
+          <div id="profile-summary"></div>
+          <dl class="meta-grid" id="limits-list"></dl>
+        </article>
+        <article class="cell" aria-labelledby="bucket-info-heading">
+          <h3 class="section-label" id="bucket-info-heading">Bucket</h3>
+          <div class="field">
+            <label for="settings-bucket-select">Bucket to manage</label>
+            <div class="select-wrap">
+              <select class="input" id="settings-bucket-select"></select>
+            </div>
+          </div>
+          <div id="settings-bucket-empty" class="empty mt-12" hidden>
+            <p class="empty-title">Nothing to configure yet</p>
+            <p>Create a bucket in the sidebar to edit its CORS rules or delete it here.</p>
+          </div>
+          <div id="settings-bucket-info" class="mt-12" hidden>
+            <dl class="meta-grid" id="bucket-meta"></dl>
+          </div>
+        </article>
+      </div>
+
+      <article class="block" aria-labelledby="cors-heading">
+        <div class="block-head">
+          <h3 class="section-label" id="cors-heading">CORS rules</h3>
+          <div class="btn-group">
+            <button class="btn btn-secondary btn-sm" type="button" id="cors-reload">Reload</button>
+            <button class="btn btn-secondary btn-sm" type="button" id="cors-delete">Delete CORS</button>
+            <button class="btn btn-primary btn-sm" type="button" id="cors-save">Save CORS</button>
+          </div>
+        </div>
+        <div id="cors-card-body">
+          <p class="hint">Saved rules apply immediately to <code class="inline-code">OPTIONS</code> preflights and <code class="inline-code">Access-Control-*</code> response headers on port {{API_PORT}}.</p>
+          <div id="cors-none-bucket" class="empty mt-12" hidden>
+            <p class="empty-title">No bucket selected</p>
+            <p>Create or select a bucket to view and edit its CORS rules.</p>
+          </div>
+          <div id="cors-editor" class="cors-editor" hidden>
+            <div class="cors-toolbar">
+              <label class="micro" for="cors-json">CORS configuration / JSON</label>
+              <span class="micro is-warn" id="cors-dirty" hidden>Unsaved changes — choose Save CORS</span>
+            </div>
+            <textarea class="input mono cors-textarea" id="cors-json" rows="12" spellcheck="false" autocomplete="off" aria-describedby="cors-help-text cors-error"></textarea>
+            <p class="form-error mt-12" id="cors-error" role="alert" hidden></p>
+            <p class="hint mt-12" id="cors-help-text">Each rule needs <code class="inline-code">allowedOrigins</code> and <code class="inline-code">allowedMethods</code> (GET, PUT, POST, DELETE, HEAD); <code class="inline-code">id</code>, <code class="inline-code">allowedHeaders</code>, <code class="inline-code">exposeHeaders</code> and <code class="inline-code">maxAgeSeconds</code> are optional. Up to 100 rules.</p>
+            <details class="fold cors-help">
+              <summary>Example rule</summary>
+              <pre class="code-block">{
+  "rules": [
+    {
+      "id": "web-app",
+      "allowedOrigins": ["http://localhost:3000"],
+      "allowedMethods": ["GET", "PUT"],
+      "allowedHeaders": ["*"],
+      "exposeHeaders": ["ETag"],
+      "maxAgeSeconds": 3000
+    }
+  ]
+}</pre>
+            </details>
+          </div>
+        </div>
+      </article>
+
+      <article class="block" aria-labelledby="uploads-heading">
+        <div class="block-head">
+          <h3 class="section-label" id="uploads-heading">In-flight multipart uploads <span class="count" id="uploads-count">0</span></h3>
+          <div class="btn-group">
+            <button class="btn btn-secondary btn-sm" type="button" id="uploads-refresh">Refresh</button>
+          </div>
+        </div>
+        <p class="hint">Incomplete multipart uploads currently staged on the server. Aborting removes staged parts so the bucket can be cleaned up or deleted.</p>
+        <div class="table-wrap mt-12" id="uploads-table-wrap" hidden>
+          <table class="table" id="uploads-table">
+            <caption class="sr-only" id="uploads-caption">In-flight multipart uploads</caption>
+            <thead>
+              <tr>
+                <th scope="col">Bucket</th>
+                <th scope="col">Key</th>
+                <th scope="col">Upload ID</th>
+                <th scope="col" class="col-opt">Initiated</th>
+                <th scope="col" class="num">Parts</th>
+                <th scope="col" class="num">Bytes</th>
+                <th scope="col" class="num">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="uploads-body"></tbody>
+          </table>
+        </div>
+        <div class="empty mt-12" id="uploads-empty">
+          <p class="empty-title">No in-flight multipart uploads</p>
+          <p>Start a multipart upload via the S3 API and it appears here until completed or aborted.</p>
+        </div>
+      </article>
+
+      <article class="block danger-zone" aria-labelledby="danger-heading">
+        <div class="block-head">
+          <h3 class="section-label danger-zone-title" id="danger-heading">Danger zone</h3>
+        </div>
+        <p class="hint">Deleting a bucket permanently removes it and its CORS configuration. Only empty buckets can be deleted — remove every object and abort any multipart uploads first.</p>
+        <div id="delete-bucket-block" hidden>
+          <button class="btn btn-danger btn-sm" type="button" id="delete-bucket-start">Delete bucket…</button>
+          <div id="delete-bucket-confirm" class="confirm-box" role="region" aria-label="Confirm bucket deletion" hidden>
+            <p>Permanently delete bucket <strong id="delete-bucket-name" class="mono"></strong>? This cannot be undone.</p>
+            <div class="btn-group">
+              <button class="btn btn-danger btn-sm" type="button" id="delete-bucket-confirm-btn">Yes, delete bucket</button>
+              <button class="btn btn-secondary btn-sm" type="button" id="delete-bucket-cancel">Cancel</button>
+            </div>
+          </div>
+          <p class="form-error" id="delete-bucket-error" role="alert" hidden></p>
+        </div>
+        <p class="hint" id="delete-bucket-none" hidden>There is no bucket selected.</p>
+      </article>
+    </section>
+  </main>
+
+  <div class="resizer" id="inspector-resizer" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize inspector panel" aria-valuemin="260" aria-valuemax="520" aria-valuenow="360"></div>
+
+  <!-- ============================== Right-Hand Inspector ============================== -->
+  <aside class="wb-inspector" id="workbench-inspector" aria-label="Object and error inspector">
+    <div class="inspector-head">
+      <div class="inspector-head-title">
+        <span class="tag" id="inspector-badge">Empty</span>
+        <h2 class="inspector-title mono" id="inspector-title">Inspector</h2>
+      </div>
+      <button type="button" class="btn btn-secondary btn-xs" id="inspector-close" aria-label="Close inspector panel">Close</button>
+    </div>
+    <div class="inspector-body" id="inspector-body">
+      <div class="inspector-empty">
+        <p class="hint">Select an object or a 403 error row to inspect metadata, preview, or SigV4 diff.</p>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<footer class="sr-only" aria-label="Application details">
+  BloodFS — local development &amp; CI only · not affiliated with Anomaly, AWS or Cloudflare · v{{VERSION}} / Blood {{BLOOD}} / Profile {{PROFILE}} / Region {{REGION}} / Console {{UI_PORT}}
+</footer>
+
+<p class="sr-only" id="sr-status" role="status" aria-live="polite"></p>
+<div class="toasts" id="toasts">
+  <div class="toasts-group" id="toasts-status" aria-live="polite" aria-atomic="false"></div>
+  <div class="toasts-group" id="toasts-alert" role="alert" aria-live="assertive" aria-atomic="false"></div>
+</div>
+</body>
+</html>
+"##

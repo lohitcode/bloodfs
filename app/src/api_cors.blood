@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Bucket CORS configuration (Put/Get/DeleteBucketCors), OPTIONS preflight and CORS headers on
+/// actual requests.
+namespace bloodfs
+
+fn valid_cors_method(m: str) -> bool {
+    let l: str = core.ascii_lower(m)
+    l == "get" || l == "put" || l == "post" || l == "delete" || l == "head"
+}
+
+fn text_children(node: core.XmlNode, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in core.xml_children(node, name) {
+        let t: str = c.text.trim().clone()
+        if !t.is_empty() { out.push(t) }
+    }
+    out
+}
+
+pub fn parse_cors_rules(body: [u8]) -> Option<Vec<core.CorsRule>> {
+    let text: str = try { std.bytes.to_str(body)? } catch { _ => return .None }
+    let .Some(root) = core.xml_parse(text.trim()) else { return .None }
+    if root.name != "CORSConfiguration" { return .None }
+    let rule_nodes: Vec<core.XmlNode> = core.xml_children(root.clone(), "CORSRule")
+    if rule_nodes.len() == 0 || rule_nodes.len() > 100 { return .None }
+    let rules: Vec<core.CorsRule> = []
+    for rn in rule_nodes {
+        let origins: Vec<str> = text_children(rn.clone(), "AllowedOrigin")
+        let methods: Vec<str> = text_children(rn.clone(), "AllowedMethod")
+        let headers: Vec<str> = text_children(rn.clone(), "AllowedHeader")
+        let expose: Vec<str> = text_children(rn.clone(), "ExposeHeader")
+        let id: str = core.xml_child_text(rn.clone(), "ID") ?? ""
+        let age: i64 = -1
+        if core.xml_child_text(rn.clone(), "MaxAgeSeconds") is .Some(v) {
+            let .Some(n) = parse_strict_u64(v.trim()) else { return .None }
+            if n > 9223372036854775807u64 { return .None }
+            age = n.to_i64()
+        }
+        if origins.len() == 0 || methods.len() == 0 { return .None }
+        for m in methods {
+            if !valid_cors_method(m.clone()) { return .None }
+        }
+        rules.push(core.CorsRule { id, allowed_origins: origins, allowed_methods: methods, allowed_headers: headers, expose_headers: expose, max_age_seconds: age })
+    }
+    .Some(rules)
+}
+
+pub fn op_put_bucket_cors(mut st: ServerState, req: Req) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    // The SDK sends a CRC64NVME checksum header with this XML body; verify when present.
+    if verify_content_md5(req) is .Some(e) { return err_resp(e, req) }
+    let cs: ChecksumInfo = extract_checksum(req)
+    if cs.error is .Some(e) { return err_resp(e, req) }
+    if verify_checksums(cs.clone(), body_view(req)) is .Some(e) { return err_resp(e, req) }
+    let .Some(rules) = parse_cors_rules(body_view(req)) else {
+        return err_resp(core.err_malformed_xml(), req)
+    }
+    if !store.set_bucket_cors(mut st.store, req.bucket.clone(), rules) {
+        return err_resp(core.err_internal(), req)
+    }
+    resp_empty(200)
+}
+
+pub fn op_get_bucket_cors(st: ServerState, req: Req) -> Resp {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let .Some(rules) = store.get_bucket_cors(st.store, req.bucket.clone()) else {
+        return err_resp(core.err_no_such_cors(), req)
+    }
+    if rules.len() == 0 {
+        return err_resp(core.err_no_such_cors(), req)
+    }
+    let xml: str = ""
+    xml.push("<CORSConfiguration xmlns=\"$S3_XMLNS\">")
+    for rule in rules {
+        xml.push("<CORSRule>")
+        if !rule.id.is_empty() { xml.push("<ID>${core.xml_escape(rule.id.clone())}</ID>") }
+        for o in rule.allowed_origins { xml.push("<AllowedOrigin>${core.xml_escape(o.clone())}</AllowedOrigin>") }
+        for m in rule.allowed_methods { xml.push("<AllowedMethod>${core.xml_escape(m.clone())}</AllowedMethod>") }
+        for h in rule.allowed_headers { xml.push("<AllowedHeader>${core.xml_escape(h.clone())}</AllowedHeader>") }
+        for e in rule.expose_headers { xml.push("<ExposeHeader>${core.xml_escape(e.clone())}</ExposeHeader>") }
+        if rule.max_age_seconds >= 0 { xml.push("<MaxAgeSeconds>${rule.max_age_seconds}</MaxAgeSeconds>") }
+        xml.push("</CORSRule>")
+    }
+    xml.push("</CORSConfiguration>")
+    resp_xml(200, xml_doc(xml))
+}
+
+pub fn op_delete_bucket_cors(mut st: ServerState, req: Req) -> Resp needs { std.sys.Fs } {
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let _ = store.delete_bucket_cors(mut st.store, req.bucket.clone())
+    resp_empty(204)
+}
+
+/// Wildcard match supporting a single `*` (e.g. `*`, `http://*.example.com`, `x-amz-*`).
+fn wildcard_match(pattern: str, value: str) -> bool {
+    if pattern == "*" { return true }
+    let star: Option<u64> = try { .Some(pattern.find("*")?) } catch { _ => .None }
+    if star is .None { return pattern == value }
+    let at: u64 = star ?? 0
+    let prefix: str = pattern[0..at].clone()
+    let suffix: str = pattern[at + 1..pattern.len].clone()
+    if value.len() < prefix.len() + suffix.len() { return false }
+    if !value.starts_with(prefix) { return false }
+    if !suffix.is_empty() && !value.ends_with(suffix) { return false }
+    true
+}
+
+fn origin_allowed(rule: core.CorsRule, origin: str) -> bool {
+    for o in rule.allowed_origins {
+        if wildcard_match(o.clone(), origin.clone()) { return true }
+    }
+    false
+}
+
+fn method_allowed(rule: core.CorsRule, method: str) -> bool {
+    let want: str = core.ascii_lower(method)
+    for m in rule.allowed_methods {
+        if core.ascii_lower(m.clone()) == want { return true }
+    }
+    false
+}
+
+/// True when every requested header (comma-separated) matches an allowed header pattern.
+fn headers_allowed(rule: core.CorsRule, requested: str) -> bool {
+    if requested.trim().is_empty() { return true }
+    for raw in requested.split(",") {
+        let h: str = core.ascii_lower(raw.trim().clone())
+        if !h.is_empty() {
+            let mut_ok: bool = false
+            for pat in rule.allowed_headers {
+                if wildcard_match(core.ascii_lower(pat.clone()), h.clone()) { mut_ok = true }
+            }
+            if !mut_ok { return false }
+        }
+    }
+    true
+}
+
+fn find_cors_rule(rules: Vec<core.CorsRule>, origin: str, method: str, requested_headers: str) -> Option<core.CorsRule> {
+    for rule in rules {
+        if origin_allowed(rule.clone(), origin.clone()) && method_allowed(rule.clone(), method.clone()) && headers_allowed(rule.clone(), requested_headers.clone()) {
+            return .Some(rule.clone())
+        }
+    }
+    .None
+}
+
+fn join_methods(rule: core.CorsRule) -> str {
+    let out: str = ""
+    for i in 0..rule.allowed_methods.len() {
+        if i > 0 { out.push(", ") }
+        out.push(rule.allowed_methods[i].clone())
+    }
+    out
+}
+
+fn join_expose(rule: core.CorsRule) -> str {
+    let out: str = ""
+    for i in 0..rule.expose_headers.len() {
+        if i > 0 { out.push(", ") }
+        out.push(rule.expose_headers[i].clone())
+    }
+    out
+}
+
+fn origin_is_wildcard_only(rule: core.CorsRule, origin: str) -> bool {
+    let saw_wildcard: bool = false
+    for o in rule.allowed_origins {
+        if o == "*" {
+            saw_wildcard = true
+        } else if wildcard_match(o.clone(), origin.clone()) {
+            return false
+        }
+    }
+    saw_wildcard
+}
+
+pub fn op_cors_preflight(st: ServerState, req: Req) -> Resp {
+    if req.bucket.is_empty() {
+        return err_resp(core.err_invalid_request("CORS preflight requires a bucket."), req)
+    }
+    if !store.bucket_exists(st.store, req.bucket.clone()) {
+        return err_resp(core.err_no_such_bucket(), req)
+    }
+    let origin: str = core.header_get(req.headers, "origin") ?? ""
+    let req_method: str = core.header_get(req.headers, "access-control-request-method") ?? ""
+    let req_headers: str = core.header_get(req.headers, "access-control-request-headers") ?? ""
+    if origin.is_empty() || req_method.is_empty() {
+        return err_resp(core.err_invalid_request("Insufficient information. Origin and Access-Control-Request-Method request headers are needed."), req)
+    }
+    let rules: Vec<core.CorsRule> = store.get_bucket_cors(st.store, req.bucket.clone()) ?? []
+    let .Some(rule) = find_cors_rule(rules, origin.clone(), req_method.clone(), req_headers.clone()) else {
+        let r: Resp = err_resp(core.err_cors_forbidden(), req)
+        r.headers.push(hdr("Vary", "Origin, Access-Control-Request-Headers, Access-Control-Request-Method"))
+        return r
+    }
+    let r: Resp = resp_empty(200)
+    let wildcard_only: bool = origin_is_wildcard_only(rule.clone(), origin.clone())
+    if wildcard_only {
+        r.headers.push(hdr("Access-Control-Allow-Origin", "*"))
+    } else {
+        r.headers.push(hdr("Access-Control-Allow-Origin", origin.clone()))
+        r.headers.push(hdr("Access-Control-Allow-Credentials", "true"))
+    }
+    r.headers.push(hdr("Access-Control-Allow-Methods", join_methods(rule.clone())))
+    if !req_headers.trim().is_empty() {
+        r.headers.push(hdr("Access-Control-Allow-Headers", req_headers.trim().clone()))
+    }
+    let expose: str = join_expose(rule.clone())
+    if !expose.is_empty() {
+        r.headers.push(hdr("Access-Control-Expose-Headers", expose))
+    }
+    if rule.max_age_seconds >= 0 {
+        r.headers.push(hdr("Access-Control-Max-Age", "${rule.max_age_seconds}"))
+    }
+    r.headers.push(hdr("Vary", "Origin, Access-Control-Request-Headers, Access-Control-Request-Method"))
+    r
+}
+
+/// Adds CORS response headers to a non-OPTIONS response when the request carries an allowed Origin.
+pub fn apply_cors(st: ServerState, req: Req, move r: Resp) -> Resp {
+    if req.method == "OPTIONS" { return r }
+    let .Some(origin) = core.header_get(req.headers, "origin") else { return r }
+    let rules: Vec<core.CorsRule> = store.get_bucket_cors(st.store, req.bucket.clone()) ?? []
+    let .Some(rule) = find_cors_rule(rules, origin.clone(), req.method.clone(), "") else {
+        return r
+    }
+    let wildcard_only: bool = origin_is_wildcard_only(rule.clone(), origin.clone())
+    if wildcard_only {
+        r.headers.push(hdr("Access-Control-Allow-Origin", "*"))
+    } else {
+        r.headers.push(hdr("Access-Control-Allow-Origin", origin.clone()))
+        r.headers.push(hdr("Access-Control-Allow-Credentials", "true"))
+    }
+    let expose: str = join_expose(rule.clone())
+    if !expose.is_empty() {
+        r.headers.push(hdr("Access-Control-Expose-Headers", expose))
+    }
+    r.headers.push(hdr("Vary", "Origin, Access-Control-Request-Headers, Access-Control-Request-Method"))
+    r
+}

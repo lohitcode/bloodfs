@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="BloodFS — a local S3 and Cloudflare R2 emulator, written in Blood">
+  <defs>
+    <!-- Subtle organic ink edge inspired by the original Blood repo preview -->
+    <filter id="ink-mark" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.008 0.011" numOctaves="2" seed="7" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.8" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="ink-chip" x="-4%" y="-10%" width="108%" height="120%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.025 0.045" numOctaves="2" seed="11" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <radialGradient id="drop-glow" cx="14%" cy="34%" r="36%">
+      <stop offset="0%" stop-color="#dc1f3a" stop-opacity="0.11"/>
+      <stop offset="65%" stop-color="#dc1f3a" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#0a0a0a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Minimal near-black matte ground -->
+  <rect width="1280" height="640" fill="#0a0a0a"/>
+  <rect width="1280" height="640" fill="url(#drop-glow)"/>
+
+  <!-- Hero lockup: droplet + condensed BLOODFS wordmark -->
+  <g filter="url(#ink-mark)" fill="#dc1f3a">
+    <!-- Droplet icon (top/bottom optically aligned with BLOODFS cap-height/baseline) -->
+    <path d="M138 112c4 0 8 2 10 6l50 86a66 66 0 1 1-120 0l50-86c2-4 6-6 10-6z"/>
+    <!-- Condensed heavy display wordmark, outlined (Roboto Condensed Bold glyph paths) so it never depends on local fonts and always fits the 1280px canvas -->
+    <path transform="translate(240 296) scale(0.123046875 -0.123046875)" d="M1054 429Q1054 216 941.5 108.5Q829 1 603 0H117V1456H567Q785 1456 908.5 1358.5Q1032 1261 1032 1057Q1032 958 988.5 875Q945 792 849 750Q961 718 1007.5 626Q1054 534 1054 429ZM412 1211V847H564Q737 847 737 1026Q737 1207 574 1211ZM760 432Q760 628 621 634H412V244H599Q685 244 722.5 297.5Q760 351 760 432Z M2052.6 244V0H1242.6V1456H1537.6V244Z M3223.2 598Q3223.2 290 3079.2 135Q2935.2 -20 2700.2 -20Q2466.2 -20 2320.2 135Q2174.2 290 2174.2 598V840Q2174.2 1155 2319.2 1315.5Q2464.2 1476 2698.2 1476Q2933.2 1476 3078.2 1315.5Q3223.2 1155 3223.2 840ZM2929.2 842Q2929.2 1050 2870.2 1140Q2811.2 1230 2698.2 1230Q2586.2 1230 2527.7 1141.5Q2469.2 1053 2468.2 850V598Q2468.2 400 2527.7 312.5Q2587.2 225 2700.2 225Q2812.2 225 2870.2 311Q2928.2 397 2929.2 591Z M4434.9 598Q4434.9 290 4290.9 135Q4146.9 -20 3911.9 -20Q3677.9 -20 3531.9 135Q3385.9 290 3385.9 598V840Q3385.9 1155 3530.9 1315.5Q3675.9 1476 3909.9 1476Q4144.9 1476 4289.9 1315.5Q4434.9 1155 4434.9 840ZM4140.9 842Q4140.9 1050 4081.9 1140Q4022.9 1230 3909.9 1230Q3797.9 1230 3739.4 1141.5Q3680.9 1053 3679.9 850V598Q3679.9 400 3739.4 312.5Q3798.9 225 3911.9 225Q4023.9 225 4081.9 311Q4139.9 397 4140.9 591Z M4621.5 0V1456H5006.5Q5259.5 1456 5413.5 1295Q5567.5 1134 5567.5 840V615Q5567.5 322 5413.5 161Q5259.5 0 5003.5 0ZM4916.5 1211V244H5003.5Q5160.5 244 5217 330Q5273.5 416 5273.5 615V842Q5273.5 1038 5219 1123.5Q5164.5 1209 5013.5 1211Z M5754.1 0V1456H6560.1V1211H6049.1V838H6505.1V594H6049.1V0Z M7320.7 383Q7320.7 458 7284.2 506.5Q7247.7 555 7092.7 618Q6937.7 681 6821.7 778Q6698.7 881 6698.7 1069Q6698.7 1253 6827.7 1364.5Q6956.7 1476 7159.7 1476Q7368.7 1476 7493.2 1350Q7617.7 1224 7617.7 1027H7323.7Q7323.7 1118 7284.2 1177Q7244.7 1236 7154.7 1236Q7071.7 1236 7032.2 1187Q6992.7 1138 6992.7 1068Q6992.7 997 7052.2 949Q7111.7 901 7209.7 858Q7413.7 785 7514.7 675Q7615.7 565 7615.7 385Q7615.7 193 7494.7 86.5Q7373.7 -20 7165.7 -20Q7040.7 -20 6925.2 31Q6809.7 82 6735.7 188Q6661.7 294 6661.7 460H6956.7Q6956.7 328 7009.2 274Q7061.7 220 7165.7 220Q7250.7 220 7285.7 266.5Q7320.7 313 7320.7 383Z"/>
+  </g>
+
+  <!-- Three minimal monospace lines with red ink stamp chips -->
+  <!-- Line 1: a [LOCAL] S3 & Cloudflare R2 emulator. -->
+  <g font-family="'SF Mono', 'Menlo', ui-monospace, monospace" font-size="30">
+    <text x="80" y="388" fill="#f5f5f5" font-weight="400">a</text>
+
+    <rect x="116" y="352" width="118" height="49" rx="4" fill="#dc1f3a" filter="url(#ink-chip)"/>
+    <text x="175" y="387" text-anchor="middle" fill="#0a0a0a" font-size="27" font-weight="700" letter-spacing="0.4">LOCAL</text>
+
+    <text x="252" y="388" fill="#f5f5f5" font-weight="400">S3 &amp; Cloudflare R2 emulator.</text>
+  </g>
+
+  <!-- Line 2: [TWO PORTS] and [2 MB IDLE RAM]. -->
+  <g font-family="'SF Mono', 'Menlo', ui-monospace, monospace" font-size="30">
+    <rect x="80" y="422" width="194" height="49" rx="4" fill="#dc1f3a" filter="url(#ink-chip)"/>
+    <text x="177" y="457" text-anchor="middle" fill="#0a0a0a" font-size="27" font-weight="700" letter-spacing="0.3">TWO PORTS</text>
+
+    <text x="294" y="458" fill="#f5f5f5" font-weight="400">and</text>
+
+    <rect x="370" y="422" width="280" height="49" rx="4" fill="#dc1f3a" filter="url(#ink-chip)"/>
+    <text x="510" y="457" text-anchor="middle" fill="#0a0a0a" font-size="27" font-weight="700" letter-spacing="0.2">2 MB IDLE RAM</text>
+
+    <text x="662" y="458" fill="#f5f5f5" font-weight="400">.</text>
+  </g>
+
+  <!-- Line 3: [WRITTEN IN BLOOD]. MIT License. -->
+  <g font-family="'SF Mono', 'Menlo', ui-monospace, monospace" font-size="30">
+    <rect x="80" y="492" width="318" height="49" rx="4" fill="#dc1f3a" filter="url(#ink-chip)"/>
+    <text x="239" y="527" text-anchor="middle" fill="#0a0a0a" font-size="27" font-weight="700" letter-spacing="0.3">WRITTEN IN BLOOD</text>
+
+    <text x="403" y="528" fill="#f5f5f5" font-weight="400">. MIT.</text>
+  </g>
+</svg>

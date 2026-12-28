@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 BloodFS contributors
+#
+# Local-development compose file for BloodFS.
+#   docker compose up -d
+#   aws --endpoint-url http://127.0.0.1:9000 s3 ls
+#
+# Ports are published to loopback only. The API on 9000 is the standard S3/R2 API;
+# the optional web console is on 9001 (disable with BLOODFS_UI: off). BloodFS is for
+# local development and CI only.
+
+services:
+  bloodfs:
+    # Tracks the latest build from main (no v0.1.0 tag cut yet).
+    # Once tagged, pin :0.1, :0.1.0, or a digest for reproducibility.
+    # To build locally instead, comment out `image:` and uncomment `build:`.
+    image: ghcr.io/lohitcode/bloodfs:dev
+    # build: .
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"   # web UI (set BLOODFS_UI: off to disable)
+    environment:
+      BLOODFS_PROFILE: s3
+      BLOODFS_ACCESS_KEY: bloodfs
+      BLOODFS_SECRET_KEY: bloodfs-dev-secret
+      BLOODFS_BUCKETS: app-uploads
+      # Cloudflare R2-compatible profile (region auto, 8 KiB metadata limit,
+      # ExpiredRequest on expired presigned URLs). Use region `auto` on clients:
+      #   BLOODFS_PROFILE: r2
+    volumes:
+      - bloodfs-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 10s
+    restart: unless-stopped
+
+volumes:
+  bloodfs-data:

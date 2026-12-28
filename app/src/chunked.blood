@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Decoder for AWS `aws-chunked` request bodies (`Content-Encoding: aws-chunked`), including
+/// unsigned trailers such as `x-amz-checksum-crc64nvme` sent by modern AWS SDKs.
+/// Chunk signatures (`;chunk-signature=...`) and unknown chunk extensions are tolerated and not
+/// verified (local-dev scope; see SECURITY.md).
+namespace bloodfs
+
+pub struct ChunkedResult {
+    pub ok: bool
+    pub body: Vec<u8>
+    pub trailers: Vec<core.Header>
+}
+
+fn find_crlf(raw: [u8], from: u64) -> Option<u64> {
+    let n: u64 = raw.len
+    loop (i: u64 = from) {
+        if i + 1 >= n { break .None }
+        if raw[i] == '\r' && raw[i + 1] == '\n' { break .Some(i) }
+        continue(i + 1)
+    }
+}
+
+fn parse_chunk_size(raw: [u8], start: u64, end: u64) -> Option<u64> {
+    let v: u64 = 0
+    let digits: u64 = 0
+    loop (i: u64 = start) {
+        if i >= end { break }
+        let b: u8 = raw[i]
+        if b == ';' { break }
+        let .Some(d) = core.hex_nibble(b) else { return .None }
+        if v > 0x0000_FFFF_FFFF_FFFFu64 { return .None }
+        v = v * 16 + d.to_u64()
+        digits += 1
+        continue(i + 1)
+    }
+    if digits == 0 { return .None }
+    .Some(v)
+}
+
+fn trim_bytes(raw: [u8], start: u64, end: u64) -> (u64, u64) {
+    let s: u64 = start
+    let e: u64 = end
+    loop {
+        if s < e && (raw[s] == ' ' || raw[s] == '\t') { s += 1 } else { break }
+    }
+    let s2: u64 = s
+    loop {
+        if e > s2 && (raw[e - 1] == ' ' || raw[e - 1] == '\t') { e -= 1 } else { break }
+    }
+    (s2, e)
+}
+
+pub fn decode_aws_chunked(raw: [u8]) -> ChunkedResult {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len)
+    let trailers: Vec<core.Header> = []
+    let n: u64 = raw.len
+    let ok: bool = true
+    let pos: u64 = 0
+    loop {
+        if pos >= n { ok = false; break }
+        let .Some(line_end) = find_crlf(raw, pos) else { ok = false; break }
+        let .Some(sz) = parse_chunk_size(raw, pos, line_end) else { ok = false; break }
+        pos = line_end + 2
+        if sz == 0 {
+            // Trailer section ends with an empty line (CRLF).
+            loop {
+                if pos >= n { ok = false; break }
+                if pos + 1 < n && raw[pos] == '\r' && raw[pos + 1] == '\n' { pos += 2; break }
+                let .Some(te) = find_crlf(raw, pos) else { ok = false; break }
+                // line: name:value
+                let (a, b) = trim_bytes(raw, pos, te)
+                let found_colon: bool = false
+                let colon: u64 = 0
+                loop (k: u64 = a) {
+                    if k >= b { break }
+                    if raw[k] == ':' { colon = k; found_colon = true; break }
+                    continue(k + 1)
+                }
+                if found_colon && colon > a {
+                    let (vs, ve) = trim_bytes(raw, colon + 1, b)
+                    let name_opt: Option<str> = try { .Some(std.bytes.to_str(raw[a..colon])?) } catch { _ => .None }
+                    let val_opt: Option<str> = try { .Some(std.bytes.to_str(raw[vs..ve])?) } catch { _ => .None }
+                    if name_opt is .Some(raw_name) && val_opt is .Some(value) {
+                        let name: str = core.ascii_lower(raw_name)
+                        if !is_valid_header_name(name.clone()) || contains_ctl_or_nul(value.clone()) {
+                            ok = false
+                            break
+                        }
+                        trailers.push(core.Header { name, value })
+                    } else {
+                        ok = false
+                        break
+                    }
+                } else {
+                    ok = false
+                    break
+                }
+                pos = te + 2
+            }
+            if ok && pos != n { ok = false }
+            break
+        }
+        if sz > n - pos || pos + sz + 2 > n { ok = false; break }
+        if raw[pos + sz] != '\r' || raw[pos + sz + 1] != '\n' { ok = false; break }
+        out.push_bytes(raw[pos..pos + sz])
+        pos = pos + sz + 2
+    }
+    ChunkedResult { ok, body: out.into_vec(), trailers }
+}

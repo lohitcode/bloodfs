@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace core
+
+test "hash and hmac vectors" {
+    assert sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert md5_hex(std.bytes.of_str("abc")) == "900150983cd24fb0d6963f7d28e17f72"
+    assert sha1_hex(std.bytes.of_str("abc")) == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    let empty: [u8] = []
+    assert sha256_hex(empty) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    // RFC 4231 test case 2.
+    let key: [u8] = std.bytes.of_str("Jefe").view_of()
+    let msg: [u8] = std.bytes.of_str("what do ya want for nothing?").view_of()
+    assert hmac_sha256_hex(key, msg) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+}
+
+test "base64 and hex" {
+    assert base64_encode(std.bytes.of_str("hello")) == "aGVsbG8="
+    assert base64_decode("aGVsbG8=") == .Some(std.bytes.of_str("hello"))
+    assert base64_decode("!!not-base64!!") == .None
+    assert hex_lower([0x0au8, 0xffu8]) == "0aff"
+}
+
+test "crc check values" {
+    let check: [u8] = std.bytes.of_str("123456789").view_of()
+    assert crc32_value(check) == 0xCBF43926
+    assert crc32c_value(check) == 0xE3069283
+    assert crc64nvme(check) == 0xAE8B14860A799888
+    assert crc64nvme_base64(check) == "rosUhgp5mIg="
+    assert crc32_base64(check) == "y/Q5Jg=="
+    assert crc32c_base64(check) == "4waSgw=="
+}
+
+test "crc64nvme captured aws cli trailer value" {
+    // Observed CRC-64/NVME trailer value from aws-cli 2.40.3 (CRT client) for the
+    // 56-byte body "hello-bloodfs\n" repeated 4 times.
+    let body: str = "hello-bloodfs\nhello-bloodfs\nhello-bloodfs\nhello-bloodfs\n"
+    assert crc64nvme_base64(std.bytes.of_str(body)) == "gc/wETs+wzc="
+}
+
+test "checksum algorithm names" {
+    assert checksum_alg_from_name("CRC64NVME") == .Some(.Crc64nvme)
+    assert checksum_alg_from_name("crc32c") == .Some(.Crc32c)
+    assert checksum_alg_from_name("xxhash64") == .None
+    assert checksum_header_name(.Crc64nvme) == "x-amz-checksum-crc64nvme"
+    assert checksum_xml_element(.Sha256) == "ChecksumSHA256"
+}
