@@ -49,8 +49,12 @@ pub fn ui_bind_host(cfg: Config) -> str {
 pub fn serve_ui(cfg: Config, move state: std.sync.Shared<std.sync.Mutex<ServerState>>, listener: std.os.Fd) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let opts: platform.Options = platform.Options {
         max_body: cfg.max_body,
+        max_chunked_wire: cfg.max_body + CHUNKED_WIRE_HEADROOM,
         max_head: cfg.max_head,
         max_headers: cfg.max_headers,
+        max_conns: cfg.max_conns,
+        idle_ms: DEFAULT_IDLE_MS,
+        read_progress_ms: DEFAULT_READ_PROGRESS_MS,
     }
     let ok: bool = provide { UiHandler(cfg.clone(), move state) } {
         platform.serve_until_cancelled(listener, opts)
@@ -61,13 +65,37 @@ pub fn serve_ui(cfg: Config, move state: std.sync.Shared<std.sync.Mutex<ServerSt
 /// Capability-carrying console handler layer. Provided inside `serve_ui`; it shares the same
 /// `ServerState` handle as `S3Handler`, so the UI sees live buckets, objects and the request log.
 layer UiHandler(cfg: Config, move shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>): platform.Handler needs { std.sys.Fs, std.sys.Clock } {
-    fn check_head(method: str, target: str, header_block: str) -> bool {
+    fn check_head(method: str, target: str, header_block: str, date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        let f: HeadFraming = parse_head_framing(header_block)
+        if f.invalid {
+            write_raw_refusal(mut tx, 400, "Bad Request", "application/json", "{\"error\":\"Invalid or conflicting Content-Length header.\"}", date, 0)
+            return false
+        }
+        if !f.chunked && f.has_content_length && f.content_length > cfg.max_body {
+            write_raw_refusal(mut tx, 413, "Payload Too Large", "application/json", "{\"error\":\"EntityTooLarge: request body exceeds configured max_body limit.\"}", date, 0)
+            return false
+        }
+        let reserve: u64 = estimate_request_memory(method.clone(), f, cfg.max_body, cfg.max_inflight_bytes)
+        if reserve == 0 { return true }
+        let ms: u64 = std.sys.Clock.now() / 1_000_000
+        let ok: bool = std.sync.Shared.with_mutex<ServerState, bool>(shared_box, { mut st =>
+            try_reserve_inflight(mut st, cfg.max_inflight_bytes, method.clone(), target.clone(), reserve, ms, DEFAULT_IDLE_MS)
+        })
+        if !ok {
+            write_raw_refusal(mut tx, 503, "Service Unavailable", "application/json", "{\"error\":\"SlowDown: aggregate in-flight upload memory limit reached.\"}", date, 1)
+            return false
+        }
         true
     }
 
     fn handle(method: str, target: str, header_block: str, body: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
         let now: i64 = now_secs()
         let resp: Resp = ui_route(cfg.clone(), shared_box, method.clone(), target.clone(), header_block.clone(), body, now)
+        let ms: u64 = std.sys.Clock.now() / 1_000_000
+        let _: bool = std.sync.Shared.with_mutex<ServerState, bool>(shared_box, { mut st =>
+            release_inflight(mut st, method.clone(), target.clone(), ms)
+            true
+        })
         write_ui_response(mut tx, resp, date, close, method == "HEAD")
     }
 }

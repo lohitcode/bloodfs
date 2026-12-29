@@ -27,6 +27,12 @@ services:
       # Cloudflare R2-compatible profile (region auto, 8 KiB metadata limit,
       # ExpiredRequest on expired presigned URLs). Use region `auto` on clients:
       #   BLOODFS_PROFILE: r2
+      # Optional tuning / limits (defaults shown):
+      #   BLOODFS_MAX_BODY_BYTES: "67108864"        # 64 MiB per request
+      #   BLOODFS_MAX_INFLIGHT_BYTES: "268435456"   # 256 MiB aggregate cap (e.g. "2147483648" for 2 GiB)
+      #   BLOODFS_MAX_CONNS: "1024"                 # concurrent HTTP connections per listener
+      #   BLOODFS_DURABILITY: ordered               # strict | ordered | relaxed
+      #   BLOODFS_UI: "on"                          # off to disable web console on :9001
     volumes:
       - bloodfs-data:/data
     read_only: true

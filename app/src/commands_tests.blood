@@ -208,7 +208,7 @@ test "contract document identity, operations and commands" {
     assert join_csv(doc.exitCodes) == "0, 1, 2, 3, 4, 5"
     assert join_csv(doc.operations) == "ListBuckets, CreateBucket, HeadBucket, DeleteBucket, GetBucketLocation, PutBucketCors, GetBucketCors, DeleteBucketCors, ListObjectsV2, ListObjects, PutObject, GetObject, HeadObject, DeleteObject, DeleteObjects, CopyObject, CreateMultipartUpload, UploadPart, ListParts, CompleteMultipartUpload, AbortMultipartUpload, ListMultipartUploads"
     assert join_csv(doc.operations).contains("ListObjectsV2") && join_csv(doc.operations).contains("PutObject")
-    assert join_csv(doc.envVars) == "BLOODFS_PROFILE, BLOODFS_ACCESS_KEY, BLOODFS_SECRET_KEY, BLOODFS_REGION, BLOODFS_DATA_DIR, BLOODFS_PORT, BLOODFS_HOST, BLOODFS_BUCKETS, BLOODFS_LOG_FORMAT, BLOODFS_MAX_BODY_BYTES, BLOODFS_MAX_HEAD_BYTES, BLOODFS_MAX_HEADERS, BLOODFS_CLOCK_SKEW_SECONDS, BLOODFS_AUTO_MIGRATE, BLOODFS_UI, BLOODFS_UI_PORT, BLOODFS_PUBLIC_ENDPOINT, BLOODFS_DURABILITY"
+    assert join_csv(doc.envVars) == "BLOODFS_PROFILE, BLOODFS_ACCESS_KEY, BLOODFS_SECRET_KEY, BLOODFS_REGION, BLOODFS_DATA_DIR, BLOODFS_PORT, BLOODFS_HOST, BLOODFS_BUCKETS, BLOODFS_LOG_FORMAT, BLOODFS_MAX_BODY_BYTES, BLOODFS_MAX_HEAD_BYTES, BLOODFS_MAX_HEADERS, BLOODFS_CLOCK_SKEW_SECONDS, BLOODFS_AUTO_MIGRATE, BLOODFS_UI, BLOODFS_UI_PORT, BLOODFS_PUBLIC_ENDPOINT, BLOODFS_DURABILITY, BLOODFS_MAX_INFLIGHT_BYTES, BLOODFS_MAX_CONNS"
     assert doc.mcpTools.len() == 0
     assert join_csv(doc.formats) == "s3, r2"
 }
@@ -234,6 +234,8 @@ test "contract document limits, schemas, log fields and JSON round trip" {
     assert doc.limits.s3MetadataBytes == 2048
     assert doc.limits.r2MetadataBytes == 8192
     assert doc.limits.maxBodyBytesDefault == 67108864 && doc.limits.maxBodyBytesDefault == DEFAULT_MAX_BODY
+    assert doc.limits.maxInflightBytesDefault == 268435456 && doc.limits.maxInflightBytesDefault == DEFAULT_MAX_INFLIGHT_BYTES
+    assert doc.limits.maxConnsDefault == 1024 && doc.limits.maxConnsDefault == DEFAULT_MAX_CONNS
     assert doc.jsonSchemas.version == "bloodfs.version/v1"
     assert doc.jsonSchemas.doctor == "bloodfs.doctor/v1"
     assert doc.jsonSchemas.contract == "bloodfs.contract/v1"
@@ -247,7 +249,7 @@ test "contract document limits, schemas, log fields and JSON round trip" {
     assert encoded.contains("\"jsonSchemas\"") && encoded.contains("\"logFields\"") && encoded.contains("\"formats\"")
     assert !encoded.contains("\n")
     let back: ContractDoc = std.json.decode<ContractDoc>(encoded) ?? ContractDoc {
-        schema: "", product: "", version: "", compatibilityLine: "", blood: "", profiles: [], operations: [], cliCommands: [], envVars: [], exitCodes: [], dataFormatMax: 0, mcpTools: [], unsupportedOperations: [], features: [], limits: ContractLimits { maxKeyBytes: 0, maxListKeys: 0, maxPartNumber: 0, minPartSizeBytes: 0, presignMaxExpiresSeconds: 0, s3MetadataBytes: 0, r2MetadataBytes: 0, maxBodyBytesDefault: 0 }, jsonSchemas: ContractJsonSchemas { version: "", doctor: "", contract: "", log: "" }, logFields: [], formats: [],
+        schema: "", product: "", version: "", compatibilityLine: "", blood: "", profiles: [], operations: [], cliCommands: [], envVars: [], exitCodes: [], dataFormatMax: 0, mcpTools: [], unsupportedOperations: [], features: [], limits: ContractLimits { maxKeyBytes: 0, maxListKeys: 0, maxPartNumber: 0, minPartSizeBytes: 0, presignMaxExpiresSeconds: 0, s3MetadataBytes: 0, r2MetadataBytes: 0, maxBodyBytesDefault: 0, maxInflightBytesDefault: 0, maxConnsDefault: 0 }, jsonSchemas: ContractJsonSchemas { version: "", doctor: "", contract: "", log: "" }, logFields: [], formats: [],
     }
     assert back.schema == "bloodfs.contract/v1" && back.version == "0.1.0"
     assert back.operations.len() == doc.operations.len()

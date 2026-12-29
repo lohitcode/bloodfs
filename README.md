@@ -10,8 +10,6 @@ A small, single-binary S3/R2-compatible object-storage emulator for local develo
 
 ## Quickstart
 
-**Docker Compose**
-
 ```yaml
 services:
   bloodfs:
@@ -24,6 +22,12 @@ services:
       BLOODFS_ACCESS_KEY: test
       BLOODFS_SECRET_KEY: testsecret
       BLOODFS_BUCKETS: app-uploads
+      # Optional limits & tuning (defaults shown):
+      # BLOODFS_MAX_BODY_BYTES: "67108864"        # 64 MiB per request
+      # BLOODFS_MAX_INFLIGHT_BYTES: "268435456"   # 256 MiB aggregate cap (e.g. "2147483648" for 2 GiB)
+      # BLOODFS_MAX_CONNS: "1024"                 # concurrent HTTP connections per listener
+      # BLOODFS_DURABILITY: ordered               # strict | ordered | relaxed
+      # BLOODFS_UI: "on"                          # off to disable web console on :9001
     volumes:
       - bloodfs-data:/data
 
@@ -31,49 +35,25 @@ volumes:
   bloodfs-data:
 ```
 
-**Docker**
-
-```sh
-docker run --rm -p 127.0.0.1:9000:9000 -p 127.0.0.1:9001:9001 \
-  -e BLOODFS_PROFILE=r2 -e BLOODFS_ACCESS_KEY=test -e BLOODFS_SECRET_KEY=testsecret \
-  -e BLOODFS_BUCKETS=app-uploads ghcr.io/lohitcode/bloodfs:dev
-```
-
-**From source** (requires Blood `0.0.24`, Clang 16+, and `lld`)
-
-```sh
-blood pkg fetch
-BLOOD_CPU=generic blood build bloodfs.main -o bloodfs
-./bloodfs serve --buckets app-uploads
-```
-
-**AWS CLI** (region `auto` for `r2`, `us-east-1` for `s3`)
-
-```sh
-export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=testsecret AWS_DEFAULT_REGION=auto
-echo "hello" > hello.txt
-aws --endpoint-url http://127.0.0.1:9000 s3 cp hello.txt s3://app-uploads/
-aws --endpoint-url http://127.0.0.1:9000 s3 ls s3://app-uploads/
-```
-
 Path-style (`http://127.0.0.1:9000/<bucket>/<key>`) and `<bucket>.localhost` virtual-host addressing are supported. Port `9000` serves only the standard S3/R2 API; the optional server-rendered web UI runs on `http://127.0.0.1:9001`.
 
 ## Defaults
 
-| Setting | Default | Override |
-|---|---|---|
-| API endpoint | `http://127.0.0.1:9000` (container: `0.0.0.0:9000`) | `--host`, `--port`, `BLOODFS_HOST`, `BLOODFS_PORT` |
-| Web UI | `http://127.0.0.1:9001` (on) | `--no-ui`, `BLOODFS_UI=off`, `BLOODFS_UI_PORT` |
-| Profile | `s3` | `--profile s3\|r2`, `BLOODFS_PROFILE` |
-| Region | `us-east-1` (`s3`) / `auto` (`r2`) | `--region`, `BLOODFS_REGION` |
-| Access / secret key | `bloodfs` / `bloodfs-dev-secret` | `--access-key`, `--secret-key`, `BLOODFS_ACCESS_KEY`, `BLOODFS_SECRET_KEY` |
-| Data directory | `~/.local/share/bloodfs` (container: `/data`) | `--data-dir DIR\|memory`, `BLOODFS_DATA_DIR` |
-| Durability | `ordered` | `--durability strict\|ordered\|relaxed`, `BLOODFS_DURABILITY` |
-| Startup buckets | none | `--buckets a,b`, `BLOODFS_BUCKETS` |
+| Setting | Default | Env var (Docker Compose) | CLI flag |
+|---|---|---|---|
+| API endpoint | `127.0.0.1:9000` (container: `0.0.0.0:9000`) | `BLOODFS_HOST`, `BLOODFS_PORT` | `--host`, `--port` |
+| Web UI | `127.0.0.1:9001` (on) | `BLOODFS_UI=off`, `BLOODFS_UI_PORT` | `--no-ui`, `--ui-port` |
+| Profile | `s3` | `BLOODFS_PROFILE` | `--profile s3\|r2` |
+| Region | `us-east-1` (`s3`) / `auto` (`r2`) | `BLOODFS_REGION` | `--region` |
+| Access / secret key | `bloodfs` / `bloodfs-dev-secret` | `BLOODFS_ACCESS_KEY`, `BLOODFS_SECRET_KEY` | `--access-key`, `--secret-key` |
+| Data directory | `~/.local/share/bloodfs` (container: `/data`) | `BLOODFS_DATA_DIR` | `--data-dir DIR\|memory` |
+| Durability | `ordered` | `BLOODFS_DURABILITY` | `--durability strict\|ordered\|relaxed` |
+| Max body size | `64 MiB` | `BLOODFS_MAX_BODY_BYTES` | `--max-body-bytes` |
+| Max in-flight uploads | `256 MiB` (shared across `:9000`/`:9001`) | `BLOODFS_MAX_INFLIGHT_BYTES` | `--max-inflight-bytes` |
+| Max connections / listener | `1024` | `BLOODFS_MAX_CONNS` | `--max-conns` |
+| Startup buckets | none | `BLOODFS_BUCKETS` | `--buckets a,b` |
 
-Metadata mutations append to a CRC32C-framed `index.wal` (O(1) per mutation) and replay on startup; the WAL compacts into `index.json` when it reaches 500 entries / 2 MiB and on clean shutdown, so the data directory stays compatible with other readers of `index.json` at `formatVersion` 1. `--durability strict` uses the strongest flush (`fsync` / macOS `F_FULLFSYNC`), `ordered` (default) uses `fdatasync` / `F_BARRIERFSYNC`, and `relaxed` uses atomic rename only (no fsync; for throwaway CI/test runs). `BLOODFS_PROFILE_OPS=1` prints per-request stage timings for diagnostics.
-
-Run `./bloodfs help` for the full flag list (`--max-body-bytes`, `--log-format`, `--clock-skew-seconds`, etc.) and subcommands (`serve`, `version`, `doctor`, `contract`, `migrate`).
+Excess concurrent uploads past `--max-inflight-bytes` (`aws-chunked` reserves `2×`) are rejected pre-body with `503 SlowDown` + `Retry-After: 1` while reads stay unblocked.
 
 ## `s3` vs `r2`
 
@@ -87,26 +67,16 @@ Profiles are policy tables over the same server, not separate APIs:
 | `x-amz-acl: private` | accepted (no-op); others `501` | rejected (`501 NotImplemented`) |
 | Expired presigned URL | `403 AccessDenied` | `403 ExpiredRequest` |
 
-See [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) for the full supported operations matrix, checksums, multipart uploads, limits, and known differences.
-
-## Development
-
-```sh
-blood pkg fetch
-blood check
-blood lint
-blood test
-BLOOD_CPU=generic blood build bloodfs.main -o bloodfs
-```
-
-End-to-end CLI and S3/R2 contract tests live on the standalone [`tests` branch](https://github.com/lohitcode/bloodfs/tree/tests).
-
-Issues and pull requests are welcome — keep changes small and focused, and make sure the checks above pass. No formal contribution guide or DCO sign-off is required.
-
 ## SDK examples & agent skill
 
 - **SDK demos** (`Go`, `Python`, `JavaScript`, `Java`, `Rust`, `C++`, Docker-only): [examples/sdk/](examples/sdk/README.md) — run all six with `./examples/sdk/run-demos.sh`.
 - **Agent skill**: [skills/bloodfs/SKILL.md](skills/bloodfs/SKILL.md) — concise CLI, profile, JSON contract, and troubleshooting reference for AI coding agents.
+
+## Documentation
+
+- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) — supported operations, checksums, limits, and known differences.
+- [docs/LOCAL_CLI.md](docs/LOCAL_CLI.md) — `docker run`, running from source, and AWS CLI examples.
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — building/testing and WAL/durability internals.
 
 [![Listed on blood.so](https://blood.so/badges/lohitcode--bloodfs.svg)](https://blood.so/project/lohitcode--bloodfs/?utm_source=github&utm_medium=badge)
 

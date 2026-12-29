@@ -81,7 +81,7 @@ Top-level keys in 0.1.0: `schema`, `product`, `version`, `compatibilityLine`,
   "profiles": ["s3", "r2"],
   "operations": ["ListBuckets", "CreateBucket", "HeadBucket", "DeleteBucket", "GetBucketLocation", "PutBucketCors", "GetBucketCors", "DeleteBucketCors", "ListObjectsV2", "ListObjects", "PutObject", "GetObject", "HeadObject", "DeleteObject", "DeleteObjects", "CopyObject", "CreateMultipartUpload", "UploadPart", "ListParts", "CompleteMultipartUpload", "AbortMultipartUpload", "ListMultipartUploads"],
   "cliCommands": ["serve", "version", "doctor", "contract", "migrate", "help"],
-  "envVars": ["BLOODFS_PROFILE", "BLOODFS_ACCESS_KEY", "BLOODFS_SECRET_KEY", "BLOODFS_REGION", "BLOODFS_DATA_DIR", "BLOODFS_PORT", "BLOODFS_HOST", "BLOODFS_BUCKETS", "BLOODFS_LOG_FORMAT", "BLOODFS_MAX_BODY_BYTES", "BLOODFS_MAX_HEAD_BYTES", "BLOODFS_MAX_HEADERS", "BLOODFS_CLOCK_SKEW_SECONDS", "BLOODFS_AUTO_MIGRATE", "BLOODFS_UI", "BLOODFS_UI_PORT", "BLOODFS_PUBLIC_ENDPOINT", "BLOODFS_DURABILITY"],
+  "envVars": ["BLOODFS_PROFILE", "BLOODFS_ACCESS_KEY", "BLOODFS_SECRET_KEY", "BLOODFS_REGION", "BLOODFS_DATA_DIR", "BLOODFS_PORT", "BLOODFS_HOST", "BLOODFS_BUCKETS", "BLOODFS_LOG_FORMAT", "BLOODFS_MAX_BODY_BYTES", "BLOODFS_MAX_HEAD_BYTES", "BLOODFS_MAX_HEADERS", "BLOODFS_CLOCK_SKEW_SECONDS", "BLOODFS_AUTO_MIGRATE", "BLOODFS_UI", "BLOODFS_UI_PORT", "BLOODFS_PUBLIC_ENDPOINT", "BLOODFS_DURABILITY", "BLOODFS_MAX_INFLIGHT_BYTES", "BLOODFS_MAX_CONNS"],
   "exitCodes": ["0", "1", "2", "3", "4", "5"],
   "dataFormatMax": 1,
   "mcpTools": [],
@@ -90,7 +90,8 @@ Top-level keys in 0.1.0: `schema`, `product`, `version`, `compatibilityLine`,
   "limits": {
     "maxKeyBytes": 1024, "maxListKeys": 1000, "maxPartNumber": 10000,
     "minPartSizeBytes": 5242880, "presignMaxExpiresSeconds": 604800,
-    "s3MetadataBytes": 2048, "r2MetadataBytes": 8192, "maxBodyBytesDefault": 67108864
+    "s3MetadataBytes": 2048, "r2MetadataBytes": 8192, "maxBodyBytesDefault": 67108864,
+    "maxInflightBytesDefault": 268435456, "maxConnsDefault": 1024
   },
   "jsonSchemas": {"version": "bloodfs.version/v1", "doctor": "bloodfs.doctor/v1", "contract": "bloodfs.contract/v1", "log": "bloodfs.log/v1"},
   "logFields": ["seq", "time", "requestId", "method", "path", "status", "bytesSent", "durationMs", "errorCode"],

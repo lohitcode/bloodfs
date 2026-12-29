@@ -45,6 +45,7 @@ pub fn err_auth_query_malformed(msg: str) -> S3Error { S3Error { status: 400, co
 pub fn err_not_implemented(msg: str) -> S3Error { S3Error { status: 501, code: "NotImplemented", message: msg.clone() } }
 pub fn err_method_not_allowed() -> S3Error { S3Error { status: 405, code: "MethodNotAllowed", message: "The specified method is not allowed against this resource." } }
 pub fn err_internal() -> S3Error { S3Error { status: 500, code: "InternalError", message: "We encountered an internal error. Please try again." } }
+pub fn err_slow_down() -> S3Error { S3Error { status: 503, code: "SlowDown", message: "Please reduce your request rate." } }
 pub fn err_incomplete_body() -> S3Error { S3Error { status: 400, code: "IncompleteBody", message: "You did not provide the number of bytes specified by the Content-Length HTTP header." } }
 pub fn err_sha256_mismatch() -> S3Error { S3Error { status: 400, code: "XAmzContentSHA256Mismatch", message: "The provided 'x-amz-content-sha256' header does not match what was computed." } }
 pub fn err_invalid_location() -> S3Error { S3Error { status: 400, code: "InvalidLocationConstraint", message: "The specified location-constraint is not valid." } }

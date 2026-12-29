@@ -24,6 +24,8 @@ known unsupported items are listed in `references/operations.md`.
 | `400` on bucket create | Invalid bucket name per S3 naming rules | Use lowercase letters, digits, dots, hyphens; 3–63 chars |
 | `400` checksum/digest mismatch | Wrong `Content-MD5` or `x-amz-checksum-*`, or body modified in transit | Let the SDK compute checksums; disable a stale/mismatched checksum header; re-upload |
 | Request fails around 64 MiB | Body exceeds `--max-body-bytes` (64 MiB default) | Use multipart upload, or raise `BLOODFS_MAX_BODY_BYTES` |
+| `503 SlowDown` (`Retry-After: 1`) | Concurrent uploads exceed `--max-inflight-bytes` (256 MiB default, shared across ports `9000` and `9001`; `aws-chunked` reserves `2×`) | Retry with backoff, lower upload concurrency, or raise `BLOODFS_MAX_INFLIGHT_BYTES` (e.g. `2147483648` for 2 GiB) |
+| `413 EntityTooLarge` before upload finishes | `Content-Length` exceeds `--max-body-bytes` (rejected pre-body) | Use multipart upload or raise `BLOODFS_MAX_BODY_BYTES` |
 | `501 NotImplemented` | Operation/subresource not implemented (ACL, policy, versioning, tagging, SSE, object lock, `UploadPartCopy`, ...) or R2-rejected header | Do not retry; see `references/operations.md`; remove unsupported header/operation |
 | `411`/`400` with `aws-chunked` | Client sends a body framing BloodFS rejects | Use a supported client (AWS CLI 2.40.3 works); avoid signed chunk trailers that are not `STREAMING-UNSIGNED-PAYLOAD-TRAILER` |
 | Copy fails from another account/URL | Only server-side `CopyObject` within BloodFS is supported; `UploadPartCopy` absent | Download + upload, or use single `CopyObject` for whole objects |

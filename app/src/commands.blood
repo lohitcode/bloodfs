@@ -67,6 +67,8 @@ pub struct ContractLimits {
     pub s3MetadataBytes: u64
     pub r2MetadataBytes: u64
     pub maxBodyBytesDefault: u64
+    pub maxInflightBytesDefault: u64
+    pub maxConnsDefault: u64
 }
 
 /// JSON schema identifiers advertised by the binary.
@@ -353,6 +355,8 @@ pub fn contract_limits() -> ContractLimits {
         s3MetadataBytes: core.max_metadata_bytes(core.Profile.S3),
         r2MetadataBytes: core.max_metadata_bytes(core.Profile.R2),
         maxBodyBytesDefault: DEFAULT_MAX_BODY,
+        maxInflightBytesDefault: DEFAULT_MAX_INFLIGHT_BYTES,
+        maxConnsDefault: DEFAULT_MAX_CONNS,
     }
 }
 
@@ -390,7 +394,7 @@ pub fn contract_doc() -> ContractDoc {
             "BLOODFS_LOG_FORMAT".clone(), "BLOODFS_MAX_BODY_BYTES".clone(), "BLOODFS_MAX_HEAD_BYTES".clone(),
             "BLOODFS_MAX_HEADERS".clone(), "BLOODFS_CLOCK_SKEW_SECONDS".clone(), "BLOODFS_AUTO_MIGRATE".clone(),
             "BLOODFS_UI".clone(), "BLOODFS_UI_PORT".clone(), "BLOODFS_PUBLIC_ENDPOINT".clone(),
-            "BLOODFS_DURABILITY".clone(),
+            "BLOODFS_DURABILITY".clone(), "BLOODFS_MAX_INFLIGHT_BYTES".clone(), "BLOODFS_MAX_CONNS".clone(),
         ],
         exitCodes: ["0".clone(), "1".clone(), "2".clone(), "3".clone(), "4".clone(), "5".clone()],
         dataFormatMax: core.DATA_FORMAT_VERSION,

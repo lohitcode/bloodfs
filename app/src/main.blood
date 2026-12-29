@@ -237,7 +237,15 @@ fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     }
 
     let shared: std.sync.Shared<std.sync.Mutex<ServerState>> = std.sync.Shared.new_mutex<ServerState>(move st)
-    let opts: platform.Options = platform.Options { max_body: cfg.max_body, max_head: cfg.max_head, max_headers: cfg.max_headers }
+    let opts: platform.Options = platform.Options {
+        max_body: cfg.max_body,
+        max_chunked_wire: cfg.max_body + CHUNKED_WIRE_HEADROOM,
+        max_head: cfg.max_head,
+        max_headers: cfg.max_headers,
+        max_conns: cfg.max_conns,
+        idle_ms: DEFAULT_IDLE_MS,
+        read_progress_ms: DEFAULT_READ_PROGRESS_MS,
+    }
     let ok: bool = if cfg.ui {
         serve_with_ui(cfg.clone(), move shared, listener, signals, opts)
     } else {

@@ -53,6 +53,25 @@ pub struct UiLogMeta {
     pub has_diag: bool
 }
 
+/// In-flight upload memory reservation held between `check_head` and `handle`.
+/// Expires at `expires_ms` (matching `pkg/http`'s `idle_ms` whole-request ceiling) so dropped or
+/// aborted connections can never permanently leak budget bytes.
+pub struct InflightReservation {
+    pub method: str
+    pub target: str
+    pub bytes: u64
+    pub expires_ms: u64
+}
+
+/// Parsed HTTP framing headers relevant to pre-body memory admission and validation.
+pub struct HeadFraming {
+    pub content_length: u64
+    pub has_content_length: bool
+    pub chunked: bool
+    pub aws_chunked: bool
+    pub invalid: bool
+}
+
 pub struct ServerState {
     pub store: store.Store
     pub startedAt: i64
@@ -71,6 +90,10 @@ pub struct ServerState {
     pub prof_auth_ns: u64 = 0
     pub prof_checksum_ns: u64 = 0
     pub prof_route_ns: u64 = 0
+    /// Aggregate in-flight upload byte accounting shared across S3 and UI listeners.
+    pub inflight_bytes: u64 = 0
+    pub inflight_reservations: Vec<InflightReservation> = []
+    pub inflight_rejected: u64 = 0
 }
 
 pub fn new_state(st: store.Store, now: i64) -> ServerState {
@@ -179,4 +202,156 @@ pub fn find_ui_log_meta(st: ServerState, seq: u64) -> Option<UiLogMeta> {
         if m.seq == seq { return .Some(m.clone()) }
     }
     .None
+}
+
+/// Parses `content-length`, `transfer-encoding: chunked`, and `content-encoding: aws-chunked`
+/// from a raw HTTP header block. Rejects malformed or conflicting duplicate `Content-Length`
+/// headers by setting `invalid = true`.
+pub fn parse_head_framing(header_block: str) -> HeadFraming {
+    let headers: Vec<core.Header> = parse_header_lines(header_block)
+    let cl: u64 = 0
+    let has_cl: bool = false
+    let chunked: bool = false
+    let aws_chunked: bool = false
+    let invalid: bool = false
+    for h in headers {
+        if h.name == "content-length" {
+            if parse_strict_u64(h.value.trim()) is .Some(v) {
+                if has_cl && cl != v {
+                    invalid = true
+                } else {
+                    has_cl = true
+                    cl = v
+                }
+            } else {
+                invalid = true
+            }
+        } else if h.name == "transfer-encoding" {
+            if header_token_contains(h.value.clone(), "chunked") {
+                chunked = true
+            }
+        } else if h.name == "content-encoding" {
+            if header_token_contains(h.value.clone(), "aws-chunked") {
+                aws_chunked = true
+            }
+        }
+    }
+    HeadFraming {
+        content_length: cl,
+        has_content_length: has_cl,
+        chunked,
+        aws_chunked,
+        invalid,
+    }
+}
+
+/// Estimates peak buffered RAM required for a request before its body arrives.
+/// Returns `0` for bodyless/read methods (`GET`, `HEAD`, `DELETE`, `OPTIONS`) and for oversized
+/// known-length bodies that `check_head` immediately refuses with `413`.
+/// Doubles the reservation for `aws-chunked` uploads (to account for `decode_aws_chunked`'s
+/// second buffer), capped at `max_inflight` when `base <= max_body` so a single valid upload
+/// can never deadlock against `max_inflight == max_body`.
+pub fn estimate_request_memory(method: str, f: HeadFraming, max_body: u64, max_inflight: u64) -> u64 {
+    if method != "PUT" && method != "POST" && method != "PATCH" {
+        return 0
+    }
+    let base: u64 = if f.chunked {
+        max_body
+    } else if f.has_content_length {
+        if f.content_length > max_body { return 0 }
+        f.content_length
+    } else {
+        return 0
+    }
+    if base == 0 { return 0 }
+    if f.aws_chunked {
+        let doubled: u64 = if base > 0xffffffffffffffffu64 / 2u64 {
+            max_inflight
+        } else {
+            base * 2u64
+        }
+        if doubled > max_inflight && base <= max_body {
+            return max_inflight
+        }
+        return doubled
+    }
+    base
+}
+
+/// Drops expired in-flight reservations and recomputes `st.inflight_bytes` from live entries.
+pub fn sweep_expired_inflight(mut st: ServerState, now_ms: u64) {
+    if st.inflight_reservations.len() == 0 {
+        st.inflight_bytes = 0
+        return
+    }
+    let kept: Vec<InflightReservation> = []
+    let total: u64 = 0
+    for r in st.inflight_reservations {
+        if r.expires_ms > now_ms {
+            total += r.bytes
+            kept.push(r.clone())
+        }
+    }
+    st.inflight_reservations = kept
+    st.inflight_bytes = total
+}
+
+/// Attempts to reserve `reserve_bytes` against `max_bytes`. Returns `true` if admitted.
+pub fn try_reserve_inflight(mut st: ServerState, max_bytes: u64, method: str, target: str, reserve_bytes: u64, now_ms: u64, ttl_ms: u64) -> bool {
+    if reserve_bytes == 0 { return true }
+    sweep_expired_inflight(mut st, now_ms)
+    if reserve_bytes > max_bytes || st.inflight_bytes > max_bytes - reserve_bytes {
+        st.inflight_rejected += 1
+        return false
+    }
+    st.inflight_bytes += reserve_bytes
+    let expires: u64 = if now_ms > 0xffffffffffffffffu64 - ttl_ms {
+        0xffffffffffffffffu64
+    } else {
+        now_ms + ttl_ms
+    }
+    st.inflight_reservations.push(InflightReservation {
+        method: method.clone(),
+        target: target.clone(),
+        bytes: reserve_bytes,
+        expires_ms: expires,
+    })
+    true
+}
+
+/// Releases the oldest active reservation matching `(method, target)` and sweeps expired entries.
+pub fn release_inflight(mut st: ServerState, method: str, target: str, now_ms: u64) {
+    if st.inflight_reservations.len() == 0 {
+        st.inflight_bytes = 0
+        return
+    }
+    let kept: Vec<InflightReservation> = []
+    let total: u64 = 0
+    let removed: bool = false
+    for r in st.inflight_reservations {
+        if r.expires_ms <= now_ms {
+            continue
+        }
+        if !removed && r.method == method && r.target == target {
+            removed = true
+            continue
+        }
+        total += r.bytes
+        kept.push(r.clone())
+    }
+    st.inflight_reservations = kept
+    st.inflight_bytes = total
+}
+
+/// Writes an immediate pre-body refusal response with `Connection: close` into `tx`.
+pub fn write_raw_refusal(mut tx: std.bytes.Bytes, status: u16, reason: str, content_type: str, body: str, date: [u8], retry_after_s: u64) {
+    tx.push_str("HTTP/1.1 $status $reason\r\n")
+    tx.push_str("Content-Type: $content_type\r\n")
+    tx.push_bytes(date)
+    if retry_after_s > 0 {
+        tx.push_str("Retry-After: $retry_after_s\r\n")
+    }
+    tx.push_str("Content-Length: ${body.len()}\r\n")
+    tx.push_str("Connection: close\r\n\r\n")
+    tx.push_str(body)
 }
