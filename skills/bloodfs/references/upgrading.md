@@ -53,7 +53,7 @@ docker compose logs -f bloodfs
 # quick check: a connection (403 S3 XML) means the API is up
 ```
 
-Compose uses `ghcr.io/lohitcode/bloodfs:dev` (latest build from `main`) with volume
+Compose uses `ghcr.io/lohitcode/bloodfs:latest` (latest build from `main`) with volume
 `bloodfs-data:/data`. Once a release tag is cut, pin `:0.1`, `:0.1.0`, or a digest.
 
 ## Rules for agents

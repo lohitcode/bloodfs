@@ -11,7 +11,7 @@ docker run --rm -p 127.0.0.1:9000:9000 -p 127.0.0.1:9001:9001 \
   -e BLOODFS_SECRET_KEY=testsecret \
   -e BLOODFS_BUCKETS=app-uploads \
   -e BLOODFS_MAX_INFLIGHT_BYTES=268435456 \
-  ghcr.io/lohitcode/bloodfs:dev
+  ghcr.io/lohitcode/bloodfs:latest
 ```
 
 ## From source

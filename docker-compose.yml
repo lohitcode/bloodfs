@@ -14,7 +14,7 @@ services:
     # Tracks the latest build from main (no v0.1.0 tag cut yet).
     # Once tagged, pin :0.1, :0.1.0, or a digest for reproducibility.
     # To build locally instead, comment out `image:` and uncomment `build:`.
-    image: ghcr.io/lohitcode/bloodfs:dev
+    image: ghcr.io/lohitcode/bloodfs:latest
     # build: .
     ports:
       - "127.0.0.1:9000:9000"
