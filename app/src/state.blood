@@ -206,7 +206,8 @@ pub fn find_ui_log_meta(st: ServerState, seq: u64) -> Option<UiLogMeta> {
 
 /// Parses `content-length`, `transfer-encoding: chunked`, and `content-encoding: aws-chunked`
 /// from a raw HTTP header block. Rejects malformed or conflicting duplicate `Content-Length`
-/// headers by setting `invalid = true`.
+/// headers, and rejects `Transfer-Encoding: chunked` together with `Content-Length`
+/// (RFC 9112 §6.1), by setting `invalid = true`.
 pub fn parse_head_framing(header_block: str) -> HeadFraming {
     let headers: Vec<core.Header> = parse_header_lines(header_block)
     let cl: u64 = 0
@@ -236,6 +237,8 @@ pub fn parse_head_framing(header_block: str) -> HeadFraming {
             }
         }
     }
+    // RFC 9112 §6.1: Transfer-Encoding and Content-Length together are ambiguous framing.
+    if chunked && has_cl { invalid = true }
     HeadFraming {
         content_length: cl,
         has_content_length: has_cl,

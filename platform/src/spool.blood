@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+/// Bounded HTTP body spooling: fixed-size chunks streamed from the socket to a staging file with
+/// single-pass MD5/SHA-256 (plus optional S3 checksum algorithms) and incremental aws-chunked
+/// decoding. The completed [`SpooledBody`] is the clean seam that can later be produced directly
+/// by Blood's `http.CompletedBody.Spooled` runtime lane.
+namespace platform
+
+/// Payload-wide fixed streaming chunk size (64 KiB).
+pub const SPOOL_CHUNK: u64 = 65536
+
+/// Incremental digests a spooled body must compute in the same pass as the disk write.
+@derive(Copy)
+pub struct DigestPlan {
+    pub md5: bool = true
+    pub sha256: bool = true
+    pub sha1: bool = false
+    pub crc32: bool = false
+    pub crc32c: bool = false
+    pub crc64nvme: bool = false
+}
+
+/// Handler decision for one request head: whether to stream its body to disk and which digests
+/// to fold in while streaming.
+@derive(Copy)
+pub struct SpoolPlan {
+    pub stream: bool = false
+    pub digests: DigestPlan = DigestPlan {}
+}
+
+/// One decoded aws-chunked trailer.
+pub struct SpoolTrailer {
+    pub name: str
+    pub value: str
+}
+
+/// Completed spooled body: a closed staging file plus the single-pass digest results and decoded
+/// aws-chunked trailers. The caller owns the path and decides whether to commit/rename it; the
+/// platform deletes any leftover staging file after the handler returns.
+pub struct SpooledBody {
+    pub path: str
+    pub len: u64
+    pub md5: [u8; 16]
+    pub sha256: [u8; 32]
+    pub sha1: [u8; 20]
+    pub crc32: u32
+    pub crc32c: u32
+    pub crc64nvme: u64
+    pub has_sha1: bool
+    pub has_crc32: bool
+    pub has_crc32c: bool
+    pub has_crc64nvme: bool
+    pub trailers: Vec<SpoolTrailer>
+    pub decode_ok: bool
+}
+
+/// In-progress staging file writer. Uses a raw descriptor rather than a linear `std.os.Fd` field
+/// so the handler upload state stays easy to store in connection slots; close it with
+/// [`BodySpool.finish`] or [`BodySpool.abort`].
+pub struct BodySpool {
+    priv path: str
+    priv raw_fd: i32
+    priv len: u64
+    priv plan: DigestPlan
+    priv md5: core.Md5
+    priv sha256: std.crypto.Sha256
+    priv sha1: std.crypto.Sha1
+    priv crc32: u32
+    priv crc32c: u32
+    priv crc64: u64
+    priv failed: bool
+}
+
+/// Creates a new exclusive staging file `<dir>/stream.tmp.<seed>.<attempt>` (same-filesystem
+/// rename target for the store) and prepares digests. Returns `None` when no name could be opened.
+pub fn BodySpool.create(dir: str, seed: u64, plan: DigestPlan) -> Option<BodySpool> needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { _ => false }
+    for attempt in 0..64u64 {
+        let path: str = "$dir/stream.tmp.${seed}-${attempt}"
+        try {
+            let fd: std.os.Fd = std.sys.Fs.open(path.clone(), .ReadWriteCreateNew)?
+            let raw: i32 = fd.borrow().raw_fd()
+            let _ = std.os.into_raw(move fd)
+            return .Some(BodySpool {
+                path,
+                raw_fd: raw,
+                len: 0,
+                plan,
+                md5: core.Md5.new(),
+                sha256: std.crypto.Sha256.new(),
+                sha1: std.crypto.Sha1.new(),
+                crc32: 0u32,
+                crc32c: 0u32,
+                crc64: core.CRC64NVME_INIT,
+                failed: false,
+            })
+        } catch {
+            err => if !(err.kind is std.sys.IoKind.Exists) {
+                return .None
+            }
+        }
+    }
+    .None
+}
+
+pub fn BodySpool.path(spool: BodySpool) -> str { spool.path.clone() }
+pub fn BodySpool.len(spool: BodySpool) -> u64 { spool.len }
+pub fn BodySpool.failed(spool: BodySpool) -> bool { spool.failed }
+
+/// Folds decoded payload bytes into the planned digests and writes the full chunk to disk.
+pub fn BodySpool.write(mut spool: BodySpool, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    if spool.failed { return false }
+    if bytes.len == 0 { return true }
+    if spool.plan.md5 { spool.md5.update(bytes) }
+    if spool.plan.sha256 { spool.sha256.update(bytes) }
+    if spool.plan.sha1 { spool.sha1.update(bytes) }
+    if spool.plan.crc32 { spool.crc32 = core.crc32_from(spool.crc32, bytes) }
+    if spool.plan.crc32c { spool.crc32c = core.crc32c_from(spool.crc32c, bytes) }
+    if spool.plan.crc64nvme { spool.crc64 = core.crc64nvme_update(mut spool.crc64, bytes) }
+    let fd: std.os.Fd = std.os.from_raw(spool.raw_fd)
+    defer { let _ = std.os.into_raw(move fd); }
+    try {
+        std.sys.Fs.write_all(fd, bytes)?
+    } catch {
+        _ => {
+            spool.failed = true
+            return false
+        }
+    }
+    spool.len += bytes.len
+    true
+}
+
+/// Closes the staging descriptor and returns its completed body metadata.
+pub fn BodySpool.finish(mut spool: BodySpool) -> SpooledBody needs { std.sys.Fs } {
+    if spool.raw_fd >= 0 {
+        let fd: std.os.Fd = std.os.from_raw(spool.raw_fd)
+        spool.raw_fd = -1
+        std.sys.Fs.close_quiet(move fd)
+    }
+    let crc64_final: u64 = if spool.plan.crc64nvme { core.crc64nvme_finish(spool.crc64) } else { 0u64 }
+    let sha1_digest: [u8; 20] = if spool.plan.sha1 { spool.sha1.finish() } else { [0u8; 20] }
+    SpooledBody {
+        path: spool.path.clone(),
+        len: spool.len,
+        md5: spool.md5.finish(),
+        sha256: spool.sha256.finish(),
+        sha1: sha1_digest,
+        crc32: spool.crc32,
+        crc32c: spool.crc32c,
+        crc64nvme: crc64_final,
+        has_sha1: spool.plan.sha1,
+        has_crc32: spool.plan.crc32,
+        has_crc32c: spool.plan.crc32c,
+        has_crc64nvme: spool.plan.crc64nvme,
+        trailers: [],
+        decode_ok: true,
+    }
+}
+
+/// Closes the staging descriptor and removes the staging file (idempotent, best effort).
+pub fn BodySpool.abort(mut spool: BodySpool) needs { std.sys.Fs } {
+    if spool.raw_fd >= 0 {
+        let fd: std.os.Fd = std.os.from_raw(spool.raw_fd)
+        spool.raw_fd = -1
+        std.sys.Fs.close_quiet(move fd)
+    }
+    let _ = try { std.sys.Fs.remove(spool.path.clone())?; true } catch { _ => false }
+}
+
+/// Best-effort removal of a staging file path left after `finish`/handler completion.
+pub fn remove_spool_file(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+}
+
+// ---- incremental aws-chunked decoder ---------------------------------------
+
+priv const AWS_CHUNK_LINE_MAX: u64 = 8192
+priv const AWS_TRAILER_TOTAL_MAX: u64 = 16384
+priv const AWS_TRAILER_COUNT_MAX: u64 = 64
+
+priv fn aws_trim(raw: [u8], start: u64, end: u64) -> (u64, u64) {
+    let s: u64 = start
+    let e: u64 = end
+    while s < e && (raw[s] == ' ' || raw[s] == '\t') { s += 1 }
+    while e > s && (raw[e - 1] == ' ' || raw[e - 1] == '\t') { e -= 1 }
+    (s, e)
+}
+
+priv fn aws_valid_name(raw: [u8]) -> bool {
+    if raw.len == 0 { return false }
+    for b in raw {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\''
+            || b == '*' || b == '+' || b == '-' || b == '.' || b == '^' || b == '_'
+            || b == '`' || b == '|' || b == '~'
+        {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn aws_valid_value(raw: [u8]) -> bool {
+    for b in raw {
+        if b == 0u8 || b == '\r' || b == '\n' { return false }
+    }
+    true
+}
+
+priv fn aws_parse_size(raw: [u8]) -> Option<u64> {
+    let v: u64 = 0
+    let digits: u64 = 0
+    for i in 0..raw.len() {
+        let b: u8 = raw[i]
+        if b == ';' { break }
+        let .Some(d) = core.hex_nibble(b) else { return .None }
+        if v > 0x0000_FFFF_FFFF_FFFFu64 { return .None }
+        v = v * 16u64 + d.to_u64()
+        digits += 1
+    }
+    if digits == 0 { return .None }
+    .Some(v)
+}
+
+priv fn aws_parse_trailer(raw: [u8]) -> Option<SpoolTrailer> {
+    let colon_opt: Option<u64> = .None
+    for i in 0..raw.len() {
+        if raw[i] == ':' {
+            colon_opt = .Some(i)
+            break
+        }
+    }
+    let .Some(colon) = colon_opt else { return .None }
+    let (a, b) = aws_trim(raw, 0, colon)
+    let (vs, ve) = aws_trim(raw, colon + 1, raw.len)
+    let name_raw: [u8] = raw[a..b]
+    let val_raw: [u8] = raw[vs..ve]
+    if !aws_valid_name(name_raw) || !aws_valid_value(val_raw) { return .None }
+    let name: str = try { core.ascii_lower(std.bytes.to_str(name_raw)?) } catch { _ => return .None }
+    let value: str = try { std.bytes.to_str(val_raw)? } catch { _ => return .None }
+    .Some(SpoolTrailer { name, value })
+}
+
+/// Incremental `Content-Encoding: aws-chunked` decoder. Feeds decoded payload bytes into `out`
+/// (bounded by input size) while collecting validated trailers.
+pub struct AwsChunkedDecoder {
+    priv state: u8
+    priv rem: u64
+    priv line: std.bytes.Bytes
+    priv trailer_total: u64
+    priv trailers: Vec<SpoolTrailer>
+    priv ok: bool
+}
+
+pub fn AwsChunkedDecoder.new() -> AwsChunkedDecoder {
+    AwsChunkedDecoder {
+        state: 0u8, // 0 size line, 1 data, 2 data CR, 3 data LF, 4 trailer line, 5 done, 6 failed
+        rem: 0,
+        line: std.bytes.Bytes.with_capacity(256),
+        trailer_total: 0,
+        trailers: [],
+        ok: true,
+    }
+}
+
+/// Feeds wire bytes; appends decoded payload to `out` (caller clears `out` between chunks).
+pub fn AwsChunkedDecoder.feed(mut d: AwsChunkedDecoder, data: [u8], mut out: std.bytes.Bytes) -> bool {
+    if !d.ok { return false }
+    let n: u64 = data.len
+    let at: u64 = 0
+    while at < n {
+        if d.state == 6u8 { d.ok = false; return false }
+        if d.state == 0u8 {
+            let b: u8 = data[at]
+            at += 1
+            if b == '\n' {
+                let ll: u64 = d.line.len()
+                if ll == 0 || d.line.byte(ll - 1) != '\r' { d.ok = false; return false }
+                d.line.truncate(ll - 1)
+                let .Some(sz) = aws_parse_size(d.line.view_of()) else { d.ok = false; return false }
+                d.line.clear()
+                if sz == 0u64 {
+                    d.state = 4u8
+                } else {
+                    d.rem = sz
+                    d.state = 1u8
+                }
+            } else {
+                if d.line.len() >= AWS_CHUNK_LINE_MAX { d.ok = false; return false }
+                d.line.push_byte(b)
+            }
+        } else if d.state == 1u8 {
+            let avail: u64 = n - at
+            let take: u64 = if d.rem < avail { d.rem } else { avail }
+            out.push_bytes(data[at..at + take])
+            at += take
+            d.rem -= take
+            if d.rem == 0 { d.state = 2u8 }
+        } else if d.state == 2u8 {
+            if data[at] != '\r' { d.ok = false; return false }
+            at += 1
+            d.state = 3u8
+        } else if d.state == 3u8 {
+            if data[at] != '\n' { d.ok = false; return false }
+            at += 1
+            d.state = 0u8
+        } else if d.state == 4u8 {
+            let b: u8 = data[at]
+            at += 1
+            if b == '\n' {
+                let ll: u64 = d.line.len()
+                if ll == 0 || d.line.byte(ll - 1) != '\r' { d.ok = false; return false }
+                d.line.truncate(ll - 1)
+                if d.line.len() == 0 {
+                    d.line.clear()
+                    d.state = 5u8
+                } else {
+                    let line: [u8] = d.line.view_of()
+                    let .Some(tr) = aws_parse_trailer(line) else { d.ok = false; return false }
+                    d.trailer_total += line.len + 2
+                    if d.trailer_total > AWS_TRAILER_TOTAL_MAX || d.trailers.len() >= AWS_TRAILER_COUNT_MAX {
+                        d.ok = false
+                        return false
+                    }
+                    d.trailers.push(tr)
+                    d.line.clear()
+                }
+            } else {
+                if d.line.len() >= AWS_CHUNK_LINE_MAX { d.ok = false; return false }
+                d.line.push_byte(b)
+            }
+        } else if d.state == 5u8 {
+            d.ok = false
+            return false
+        }
+    }
+    true
+}
+
+/// True once a well-formed terminating chunk + trailer block was consumed and no extra bytes
+/// trailed it.
+pub fn AwsChunkedDecoder.complete(d: AwsChunkedDecoder) -> bool {
+    d.ok && d.state == 5u8
+}
+
+pub fn AwsChunkedDecoder.is_ok(d: AwsChunkedDecoder) -> bool { d.ok }
+
+pub fn AwsChunkedDecoder.trailers(d: AwsChunkedDecoder) -> Vec<SpoolTrailer> {
+    d.trailers.clone()
+}

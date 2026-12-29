@@ -173,6 +173,12 @@ fn serve_with_ui(cfg: Config, move shared: std.sync.Shared<std.sync.Mutex<Server
     s3_ok
 }
 
+fn spool_dir_for(cfg: Config, nonce: str) -> str needs { std.sys.Env } {
+    if !cfg.memory { return cfg.data_dir.clone() }
+    let base: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    "${base}/bloodfs-spool-$nonce"
+}
+
 fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     let now: i64 = now_secs()
     let st_store: store.Store = if cfg.memory {
@@ -190,6 +196,8 @@ fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
         std.sys.Stdio.eprintln("bloodfs: failed to generate CSRF token from OS CSPRNG")
         return 1
     }
+    let spool_nonce: str = if csrf_token.len() >= 16 { csrf_token[0..16].clone() } else { csrf_token.clone() }
+    let spool_dir: str = spool_dir_for(cfg.clone(), spool_nonce)
     let st: ServerState = new_state(st_store, now)
     st.csrf_token = csrf_token
     init_buckets(mut st, cfg.clone(), now)
@@ -245,6 +253,7 @@ fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
         max_conns: cfg.max_conns,
         idle_ms: DEFAULT_IDLE_MS,
         read_progress_ms: DEFAULT_READ_PROGRESS_MS,
+        spool_dir: spool_dir.clone(),
     }
     let ok: bool = if cfg.ui {
         serve_with_ui(cfg.clone(), move shared, listener, signals, opts)
@@ -257,6 +266,9 @@ fn serve_run(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
     }
     signals.close() ?? ()
     std.sys.Net.close_quiet(move listener)
+    if cfg.memory && !spool_dir.is_empty() {
+        let _ = try { std.sys.Fs.remove_tree(spool_dir.clone())?; true } catch { _ => false }
+    }
     if cfg.log_format == "json" {
         let ev: ServerStoppedEvent = ServerStoppedEvent {
             event: "server.stopped".clone(),

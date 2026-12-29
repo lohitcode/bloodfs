@@ -5,7 +5,7 @@
 // No host capabilities: this package cannot touch the filesystem, network, clock or env.
 Package {
     name: "core"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: []
     deps: [
         Dep { name: "xml", source: .Blood }

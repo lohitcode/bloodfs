@@ -733,6 +733,19 @@ def make_tests(suite: Suite) -> None:
                 )
                 assert st == 400
 
+                # Transfer-Encoding: chunked together with Content-Length is rejected (RFC 9112 §6.1)
+                st, _, body = srv.raw_send_and_read(
+                    (
+                        f"PUT /cap/te-cl.bin HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{srv.port}\r\n"
+                        f"Connection: close\r\n"
+                        f"Transfer-Encoding: chunked\r\n"
+                        f"Content-Length: 5\r\n\r\n"
+                        f"0\r\n\r\n"
+                    ).encode("ascii")
+                )
+                assert st == 400, f"expected 400 for TE+CL, got {st}: {body!r}"
+
                 # Finish the 2 held uploads (unsigned dummy body -> 403 after handle runs, releasing budget!)
                 payload_4m = b"Z" * max_body
                 for s in held:

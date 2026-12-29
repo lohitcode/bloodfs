@@ -82,6 +82,14 @@ pub fn user_meta_size(meta: Vec<core.Pair>) -> u64 {
     total
 }
 
+/// Immutable store facts captured under a brief state lock so payload fsync/rename can run
+/// outside the `ServerState` mutex.
+pub struct StoreSnapshot {
+    pub mem: bool
+    pub root: str
+    pub durability: store.Durability
+}
+
 pub struct ChecksumInfo {
     /// Canonical algorithm name (`CRC64NVME`, `CRC32`, ...) or "" when none was sent.
     pub alg: str
@@ -190,6 +198,48 @@ pub fn verify_checksums(cs: ChecksumInfo, body: [u8]) -> Option<core.S3Error> {
     .None
 }
 
+fn checksum_spooled_value(alg: str, sp: SpoolInput) -> Option<str> {
+    if core.checksum_alg_from_name(alg.clone()) is .Some(a) {
+        match a {
+            .Crc32 => if sp.has_crc32 { return .Some(core.crc32_u32_base64(sp.crc32)) },
+            .Crc32c => if sp.has_crc32c { return .Some(core.crc32c_u32_base64(sp.crc32c)) },
+            .Crc64nvme => if sp.has_crc64nvme { return .Some(core.crc64nvme_u64_base64(sp.crc64nvme)) },
+            .Sha1 => if sp.has_sha1 { return .Some(core.base64_encode(sp.sha1)) },
+            .Sha256 => return .Some(core.base64_encode(sp.sha256)),
+        }
+    }
+    .None
+}
+
+fn verify_checksum_spooled(alg: str, value: str, sp: SpoolInput) -> Option<core.S3Error> {
+    if alg.is_empty() { return .None }
+    if value.trim().is_empty() {
+        return .Some(core.err_invalid_request("Checksum value for $alg is empty."))
+    }
+    if core.checksum_alg_from_name(alg.clone()) is .Some(_) {
+        let .Some(computed) = checksum_spooled_value(alg.clone(), sp) else {
+            return .Some(core.err_invalid_request("Checksum algorithm $alg was not precomputed for this upload."))
+        }
+        if computed != value.clone() {
+            return .Some(core.s3_err(400, "BadDigest", "The $alg you specified did not match the calculated checksum."))
+        }
+    }
+    .None
+}
+
+/// Verifies all checksums in `cs` against a body's single-pass spooled digests.
+pub fn verify_checksums_spooled(cs: ChecksumInfo, sp: SpoolInput) -> Option<core.S3Error> {
+    if cs.pairs.len() == 0 {
+        return verify_checksum_spooled(cs.alg.clone(), cs.value.clone(), sp)
+    }
+    for p in cs.pairs {
+        if verify_checksum_spooled(p.name.clone(), p.value.clone(), sp) is .Some(e) {
+            return .Some(e)
+        }
+    }
+    .None
+}
+
 /// Verifies a client-provided checksum value against the decoded payload.
 /// Rejects empty values for recognized algorithms and emits an algorithm-specific mismatch message.
 pub fn verify_checksum(alg: str, value: str, body: [u8]) -> Option<core.S3Error> {
@@ -213,7 +263,7 @@ pub fn verify_content_md5(req: Req) -> Option<core.S3Error> {
             return .Some(core.err_invalid_digest())
         }
         if raw.len() != 16 { return .Some(core.err_invalid_digest()) }
-        let digest: [u8; 16] = core.md5_raw(body_view(req))
+        let digest: [u8; 16] = request_md5_raw(req)
         if !core.constant_time_eq(raw.view_of(), digest) {
             return .Some(core.err_bad_digest())
         }

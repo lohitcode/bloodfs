@@ -8,7 +8,7 @@ test "version info fields and JSON round trip" {
     let info: VersionInfo = version_info("too-new")
     assert info.schema == "bloodfs.version/v1"
     assert info.product == "bloodfs"
-    assert info.version == core.BUILD_VERSION && info.version == "0.1.0"
+    assert info.version == core.BUILD_VERSION && info.version == "0.2.0"
     assert info.compatibilityLine == core.compatibility_line() && info.compatibilityLine == "0.1"
     assert info.blood == core.BLOOD_VERSION && info.blood == "0.0.24"
     assert info.dataFormatMin == 1 && info.dataFormatMax == core.DATA_FORMAT_VERSION
@@ -22,7 +22,7 @@ test "version info fields and JSON round trip" {
     let back: VersionInfo = std.json.decode<VersionInfo>(encoded) ?? version_info("")
     assert back.schema == "bloodfs.version/v1"
     assert back.product == "bloodfs"
-    assert back.version == "0.1.0"
+    assert back.version == "0.2.0"
     assert back.compatibilityLine == "0.1"
     assert back.blood == "0.0.24"
     assert back.dataFormatMin == 1 && back.dataFormatMax == 1
@@ -199,7 +199,7 @@ test "contract document identity, operations and commands" {
     let doc: ContractDoc = contract_doc()
     assert doc.schema == "bloodfs.contract/v1"
     assert doc.product == "bloodfs"
-    assert doc.version == core.BUILD_VERSION && doc.version == "0.1.0"
+    assert doc.version == core.BUILD_VERSION && doc.version == "0.2.0"
     assert doc.compatibilityLine == "0.1"
     assert doc.blood == core.BLOOD_VERSION && doc.blood == "0.0.24"
     assert doc.dataFormatMax == core.DATA_FORMAT_VERSION && doc.dataFormatMax == 1
@@ -251,7 +251,7 @@ test "contract document limits, schemas, log fields and JSON round trip" {
     let back: ContractDoc = std.json.decode<ContractDoc>(encoded) ?? ContractDoc {
         schema: "", product: "", version: "", compatibilityLine: "", blood: "", profiles: [], operations: [], cliCommands: [], envVars: [], exitCodes: [], dataFormatMax: 0, mcpTools: [], unsupportedOperations: [], features: [], limits: ContractLimits { maxKeyBytes: 0, maxListKeys: 0, maxPartNumber: 0, minPartSizeBytes: 0, presignMaxExpiresSeconds: 0, s3MetadataBytes: 0, r2MetadataBytes: 0, maxBodyBytesDefault: 0, maxInflightBytesDefault: 0, maxConnsDefault: 0 }, jsonSchemas: ContractJsonSchemas { version: "", doctor: "", contract: "", log: "" }, logFields: [], formats: [],
     }
-    assert back.schema == "bloodfs.contract/v1" && back.version == "0.1.0"
+    assert back.schema == "bloodfs.contract/v1" && back.version == "0.2.0"
     assert back.operations.len() == doc.operations.len()
     assert contains_str(back.operations.clone(), "ListObjectsV2".clone())
     assert back.unsupportedOperations.len() == 24 && contains_str(back.unsupportedOperations.clone(), "renameObject".clone())
@@ -295,7 +295,7 @@ test "migrate exit codes, messages and JSON doc" {
     assert encoded.contains("\"exitCode\":3")
     assert !encoded.contains("\n")
     let back: MigrateDoc = std.json.decode<MigrateDoc>(encoded) ?? migrate_doc("memory")
-    assert back.schema == "bloodfs.migrate/v1" && back.version == "0.1.0"
+    assert back.schema == "bloodfs.migrate/v1" && back.version == "0.2.0"
     assert back.dataDirState == "too-new" && !back.changed && back.exitCode == 3
     let ok_doc: MigrateDoc = migrate_doc("ok")
     assert ok_doc.exitCode == 0 && !ok_doc.changed && ok_doc.dataDirState == "ok"

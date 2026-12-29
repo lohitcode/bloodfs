@@ -81,11 +81,11 @@ fn authenticate_header(cfg: Config, req: Req, req_id: str, now: i64, auth_value:
         return (.Some(core.err_signature_mismatch()), diag)
     }
     let payload_lit: Option<str> = core.header_get(req.headers, "x-amz-content-sha256")
-    let payload_hash: str = if payload_lit is .Some(v) { v.clone() } else { core.sha256_hex(body_view(req)) }
+    let payload_hash: str = if payload_lit is .Some(v) { v.clone() } else { request_sha256_hex(req) }
     // Verify a literal 64-hex SHA-256 payload hash or allowlist known SigV4 payload literals.
     if payload_lit is .Some(v) {
         if v.len() == 64 {
-            let actual: str = core.sha256_hex(body_view(req))
+            let actual: str = request_sha256_hex(req)
             if !constant_time_str_eq(actual, core.ascii_lower(v.clone())) {
                 return (.Some(core.err_sha256_mismatch()), .None)
             }
