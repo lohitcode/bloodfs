@@ -13,7 +13,7 @@ A small, single-binary S3/R2-compatible object-storage emulator for local develo
 ```yaml
 services:
   bloodfs:
-    image: ghcr.io/lohitcode/bloodfs:dev
+    image: ghcr.io/lohitcode/bloodfs:latest
     ports:
       - "127.0.0.1:9000:9000"  # S3 / R2 API
       - "127.0.0.1:9001:9001"  # Web console (set BLOODFS_UI: off to disable)

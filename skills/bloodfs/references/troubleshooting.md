@@ -43,7 +43,7 @@ known unsupported items are listed in `references/operations.md`.
 | Exit `3` | Data directory written by a newer BloodFS (`too-new`) | Upgrade BloodFS forward; never downgrade; no writes were made |
 | Exit `4` | Data directory locked by a running server or `migrate` | Stop the other process; never run two servers on one data dir |
 | Exit `5` | Migration needed but `--no-migrate`/`BLOODFS_AUTO_MIGRATE=0`, migration failed, or not a BloodFS data dir | Re-run without `--no-migrate`; verify `--data-dir`; run `doctor --json` |
-| `command not found: bloodfs` | Binary not on PATH (Docker image entrypoint is `/bloodfs`) | Call `./bloodfs` or `/bloodfs`, or use `docker run --rm ghcr.io/lohitcode/bloodfs:dev ...` |
+| `command not found: bloodfs` | Binary not on PATH (Docker image entrypoint is `/bloodfs`) | Call `./bloodfs` or `/bloodfs`, or use `docker run --rm ghcr.io/lohitcode/bloodfs:latest ...` |
 | `status` / `logs` command not found | Planned for 0.2, absent in 0.1.0 | Use `doctor --json`, `version --json`, and server logs |
 | Web console on 9001 unreachable | Console disabled (`--no-ui` / `BLOODFS_UI=off`), port 9001 already in use (server logs a warning and continues), or you are in a container without `-p 127.0.0.1:9001:9001` | Start without `--no-ui`, free the port, or publish 9001; agents should keep using port 9000 |
 | Unexpected old data in tests | Reused Docker volume or old `BLOODFS_DATA_DIR` | Remove the test volume or use `--data-dir memory`/fresh temp dir; restart cleanly |
