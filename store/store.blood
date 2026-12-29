@@ -506,6 +506,107 @@ fn blob_read(s: Store, slot: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     }
 }
 
+const COPY_CHUNK_BYTES: u64 = 65536
+
+priv fn copy_blob_disk(durability: Durability, src_path: str, dst_dir: str, dst_path: str) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let src_fd: std.os.Fd = try { std.sys.Fs.open(src_path, .Read)? } catch { _ => return .None }
+    let mk_ok: bool = try {
+        std.sys.Fs.make_dir_all(dst_dir)?
+        true
+    } catch {
+        _ => false
+    }
+    if !mk_ok {
+        let _ = try { std.sys.Fs.close(move src_fd)?; true } catch { _ => false }
+        return .None
+    }
+    let af: std.sys.AtomicFile = try { std.sys.AtomicFile.create(dst_path, 420u32)? } catch {
+        _ => {
+            let _ = try { std.sys.Fs.close(move src_fd)?; true } catch { _ => false }
+            return .None
+        }
+    }
+    let state: core.Md5 = core.Md5.new()
+    let total: u64 = 0
+    let ok: bool = true
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(COPY_CHUNK_BYTES)
+    loop {
+        buf.clear()
+        let n_opt: Option<u64> = try {
+            .Some(std.sys.Fs.read_at(src_fd, total, COPY_CHUNK_BYTES, mut buf)?)
+        } catch {
+            _ => .None
+        }
+        let .Some(n) = n_opt else {
+            ok = false
+            break
+        }
+        if n == 0 { break }
+        state.update(buf.view_of())
+        let wrote: bool = try {
+            std.sys.AtomicFile.write_all(af, buf.view_of())?
+            true
+        } catch {
+            _ => false
+        }
+        if !wrote {
+            ok = false
+            break
+        }
+        total += n
+    }
+    let src_closed: bool = try { std.sys.Fs.close(move src_fd)?; true } catch { _ => false }
+    if !ok || !src_closed {
+        std.sys.AtomicFile.abort(move af)
+        return .None
+    }
+    let etag: str = std.enc.hex_str(state.finish())
+    match durability {
+        .Strict => {
+            let committed: bool = try { std.sys.AtomicFile.commit_durable(move af, .Stable)?; true } catch { _ => false }
+            if !committed { return .None }
+        }
+        .Ordered => {
+            let committed: bool = try { std.sys.AtomicFile.commit_durable(move af, .Ordered)?; true } catch { _ => false }
+            if !committed { return .None }
+        }
+        .Relaxed => {
+            let committed: bool = try { std.sys.AtomicFile.commit(move af)?; true } catch { _ => false }
+            if !committed { return .None }
+        }
+    }
+    .Some((etag, total))
+}
+
+/// Copies an object's payload blob from source to destination without loading it into memory:
+/// disk mode streams fixed-size chunks from the source descriptor into a sibling atomic temp
+/// file and commits it with the store's durability mode; memory mode clones the in-memory blob.
+/// Returns the MD5 hex digest of the copied bytes and the byte count. Metadata/WAL is updated
+/// separately with `put_object_metadata`.
+pub fn copy_object_blob(mut s: Store, src_bucket: str, src_key: str, dst_bucket: str, dst_key: str) -> Option<(str, u64)> needs { std.sys.Fs } {
+    let .Some(src_slot) = try_blob_slot_object(src_bucket, src_key) else { return .None }
+    let .Some(dst_slot) = try_blob_slot_object(dst_bucket, dst_key) else { return .None }
+    s.prof_blob_ns = 0
+    s.prof_meta_ns = 0
+    let t0: u64 = std.perf.now_ns()
+    if s.root.is_empty() {
+        if s.mem_blobs.lookup(src_slot) is .Some(blob) {
+            let etag: str = core.md5_hex(blob.view_of())
+            let n: u64 = blob.len()
+            s.mem_blobs.insert(dst_slot, copy_bytes(blob.view_of()))
+            s.prof_blob_ns += std.perf.now_ns() - t0
+            return .Some((etag, n))
+        }
+        return .None
+    }
+    let src_path: str = "${s.root}/$src_slot"
+    let dst_path: str = "${s.root}/$dst_slot"
+    let dst_dir: str = std.path.parent(dst_path.clone()) ?? s.root.clone()
+    let res: Option<(str, u64)> = copy_blob_disk(s.durability, src_path, dst_dir, dst_path)
+    s.prof_blob_ns += std.perf.now_ns() - t0
+    res
+}
+
 fn blob_delete(mut s: Store, slot: str) -> bool needs { std.sys.Fs } {
     if s.root.is_empty() {
         if s.mem_blobs.remove(slot) is .Some(_) { return true }
@@ -549,15 +650,13 @@ pub fn abort_object_temp(s: Store, path: str) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.remove(path.clone())?; true } catch { _ => false }
 }
 
-/// Flushes the staged multipart bytes with the store's durability mode, atomically renames them
-/// over the destination object blob, and syncs the destination directory when durable.
-pub fn commit_object_temp(s: Store, temp_path: str, bucket: str, key: str) -> bool needs { std.sys.Fs } {
-    let .Some(slot) = try_blob_slot_object(bucket, key) else {
-        abort_object_temp(s, temp_path)
-        return false
-    }
-    let final_path: str = "${s.root}/$slot"
-    let dir: str = std.path.parent(final_path.clone()) ?? s.root.clone()
+/// Flushes a closed staging file with the store's durability mode, atomically renames it over
+/// `root/<slot>`, and syncs the destination directory when durable. Removes the staging file on
+/// failure before rename.
+priv fn commit_temp_to_slot(root: str, durability: Durability, temp_path: str, slot: str) -> bool needs { std.sys.Fs } {
+    if root.is_empty() { return false }
+    let final_path: str = "$root/$slot"
+    let dir: str = std.path.parent(final_path.clone()) ?? root.clone()
     let mk_ok: bool = try {
         std.sys.Fs.make_dir_all(dir.clone())?
         true
@@ -565,17 +664,17 @@ pub fn commit_object_temp(s: Store, temp_path: str, bucket: str, key: str) -> bo
         _ => false
     }
     if !mk_ok {
-        abort_object_temp(s, temp_path)
+        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { _ => false }
         return false
     }
     let fd: std.os.Fd = try { std.sys.Fs.open(temp_path.clone(), .ReadWrite)? } catch {
         _ => {
-            abort_object_temp(s, temp_path)
+            let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { _ => false }
             return false
         }
     }
     let synced: bool = try {
-        match s.durability {
+        match durability {
             .Strict => std.sys.Fs.sync(fd, .Stable)?
             .Ordered => std.sys.Fs.sync(fd, .Ordered)?
             .Relaxed => ()
@@ -586,7 +685,7 @@ pub fn commit_object_temp(s: Store, temp_path: str, bucket: str, key: str) -> bo
     }
     let closed: bool = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
     if !synced || !closed {
-        abort_object_temp(s, temp_path)
+        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { _ => false }
         return false
     }
     let renamed: bool = try {
@@ -596,13 +695,43 @@ pub fn commit_object_temp(s: Store, temp_path: str, bucket: str, key: str) -> bo
         _ => false
     }
     if !renamed {
-        abort_object_temp(s, temp_path)
+        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { _ => false }
         return false
     }
-    if s.durability is .Strict || s.durability is .Ordered {
+    if durability is .Strict || durability is .Ordered {
         let _ = try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?; true } catch { _ => false }
     }
     true
+}
+
+/// Flushes the staged multipart bytes with the store's durability mode, atomically renames them
+/// over the destination object blob, and syncs the destination directory when durable.
+pub fn commit_object_temp(s: Store, temp_path: str, bucket: str, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, key) else {
+        abort_object_temp(s, temp_path)
+        return false
+    }
+    commit_temp_to_slot(s.root.clone(), s.durability, temp_path, slot)
+}
+
+/// Commits a completed upload staging file into the deterministic object blob slot outside the
+/// server-state lock (fsync + atomic rename + parent-dir sync), then returns true.
+pub fn commit_spool_object(root: str, durability: Durability, temp_path: str, bucket: str, key: str) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_object(bucket, key) else {
+        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { _ => false }
+        return false
+    }
+    commit_temp_to_slot(root, durability, temp_path, slot)
+}
+
+/// Commits a completed UploadPart staging file into its deterministic part blob slot outside the
+/// server-state lock (fsync + atomic rename + parent-dir sync).
+pub fn commit_spool_part(root: str, durability: Durability, temp_path: str, bucket: str, upload_id_value: str, part_number: u64) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = try_blob_slot_part(bucket, upload_id_value, part_number) else {
+        let _ = try { std.sys.Fs.remove(temp_path.clone())?; true } catch { _ => false }
+        return false
+    }
+    commit_temp_to_slot(root, durability, temp_path, slot)
 }
 
 // ---- buckets ---------------------------------------------------------------
@@ -865,14 +994,22 @@ pub fn list_uploads(s: Store, bucket: str) -> Vec<core.UploadMeta> {
 pub fn put_part(mut s: Store, bucket: str, upload_id_value: str, part: core.PartMeta, bytes: [u8]) -> bool needs { std.sys.Fs } {
     let .Some(slot) = try_blob_slot_part(bucket, upload_id_value, part.part_number) else { return false }
     let id: str = upload_id(bucket, upload_id_value)
+    if s.uploads.lookup(id) is .None { return false }
+    s.prof_blob_ns = 0
+    s.prof_meta_ns = 0
+    let t0: u64 = std.perf.now_ns()
+    let wrote: bool = blob_write(mut s, slot, bytes, s.durability)
+    s.prof_blob_ns += std.perf.now_ns() - t0
+    if !wrote { return false }
+    put_part_metadata(mut s, bucket, upload_id_value, part)
+}
+
+/// Appends updated upload part metadata after the part blob itself is already committed in its
+/// deterministic slot. Rolls back the in-memory upload entry if the WAL append fails.
+pub fn put_part_metadata(mut s: Store, bucket: str, upload_id_value: str, part: core.PartMeta) -> bool needs { std.sys.Fs } {
+    let id: str = upload_id(bucket, upload_id_value)
     if s.uploads.lookup(id) is .Some(u) {
         let prev: core.UploadMeta = u.clone()
-        s.prof_blob_ns = 0
-        s.prof_meta_ns = 0
-        let t0: u64 = std.perf.now_ns()
-        let wrote: bool = blob_write(mut s, slot, bytes, s.durability)
-        s.prof_blob_ns += std.perf.now_ns() - t0
-        if !wrote { return false }
         let parts: Vec<core.PartMeta> = []
         let replaced: bool = false
         for p in u.parts {

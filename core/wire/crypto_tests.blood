@@ -39,6 +39,30 @@ test "crc64nvme captured aws cli trailer value" {
     assert crc64nvme_base64(std.bytes.of_str(body)) == "gc/wETs+wzc="
 }
 
+test "streaming md5 matches one-shot across chunk boundaries" {
+    let payload: str = "The quick brown fox jumps over the lazy dog. ".repeat(17)
+    let raw: Vec<u8> = std.bytes.of_str(payload)
+    let want: [u8; 16] = std.crypto.md5(raw.view_of())
+    for step in [1u64, 7u64, 55u64, 56u64, 63u64, 64u64, 65u64, 257u64] {
+        let h: Md5 = Md5.new()
+        let at: u64 = 0
+        while at < raw.len() {
+            let n: u64 = if raw.len() - at < step { raw.len() - at } else { step }
+            h.update(raw.view_of()[at..at + n])
+            at += n
+        }
+        let got: [u8; 16] = h.finish()
+        assert got == want
+    }
+    let empty: Md5 = Md5.new()
+    assert empty.finish() == std.crypto.md5([])
+    let empty_hex: Md5 = Md5.new()
+    assert std.enc.hex_str(empty_hex.finish()) == "d41d8cd98f00b204e9800998ecf8427e"
+    let one: Md5 = Md5.new()
+    one.update(raw.view_of())
+    assert std.enc.hex_str(one.finish()) == md5_hex(raw.view_of())
+}
+
 test "checksum algorithm names" {
     assert checksum_alg_from_name("CRC64NVME") == .Some(.Crc64nvme)
     assert checksum_alg_from_name("crc32c") == .Some(.Crc32c)

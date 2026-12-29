@@ -4,12 +4,12 @@
 /// Object-level S3 operations: PutObject, GetObject/HeadObject, DeleteObject, DeleteObjects, CopyObject.
 namespace bloodfs
 
-fn build_object_meta(req: Req, bucket: str, key: str, body: [u8], now: i64, content_type: str, headers: Vec<core.Pair>, user_meta: Vec<core.Pair>, checksums: Vec<core.Pair>, checksum_type: str, storage_class: str) -> core.ObjectMeta {
+fn build_object_meta_with_digest(bucket: str, key: str, size: u64, etag: str, now: i64, content_type: str, headers: Vec<core.Pair>, user_meta: Vec<core.Pair>, checksums: Vec<core.Pair>, checksum_type: str, storage_class: str) -> core.ObjectMeta {
     core.ObjectMeta {
         bucket: bucket.clone(),
         key: key.clone(),
-        size: body.len(),
-        etag: core.md5_hex(body),
+        size,
+        etag: etag.clone(),
         content_type: content_type.clone(),
         last_modified: now,
         headers: headers.clone(),
@@ -23,13 +23,22 @@ fn build_object_meta(req: Req, bucket: str, key: str, body: [u8], now: i64, cont
     }
 }
 
+fn build_object_meta(req: Req, bucket: str, key: str, body: [u8], now: i64, content_type: str, headers: Vec<core.Pair>, user_meta: Vec<core.Pair>, checksums: Vec<core.Pair>, checksum_type: str, storage_class: str) -> core.ObjectMeta {
+    build_object_meta_with_digest(bucket, key, body.len(), core.md5_hex(body), now, content_type, headers, user_meta, checksums, checksum_type, storage_class)
+}
+
 /// Validates Content-MD5 and flexible checksums for a payload upload.
 /// Returns (alg, value, error): alg/value describe the verified flexible checksum (or "").
 fn validate_payload_checks(req: Req) -> (str, str, Option<core.S3Error>) {
     if verify_content_md5(req) is .Some(e) { return ("".clone(), "".clone(), .Some(e)) }
     let cs: ChecksumInfo = extract_checksum(req)
     if cs.error is .Some(e) { return ("".clone(), "".clone(), .Some(e.clone())) }
-    if verify_checksums(cs.clone(), body_view(req)) is .Some(e) {
+    let bad: Option<core.S3Error> = if req.spooled is .Some(sp) {
+        verify_checksums_spooled(cs.clone(), sp)
+    } else {
+        verify_checksums(cs.clone(), body_view(req))
+    }
+    if bad is .Some(e) {
         return ("".clone(), "".clone(), .Some(e))
     }
     (cs.alg, cs.value, .None)
@@ -88,6 +97,119 @@ pub fn op_put_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> Re
         }
     }
     r
+}
+
+fn spooled_put_ok(etag: str, cs_alg: str, cs_value: str) -> Resp {
+    let r: Resp = resp_empty(200)
+    r.headers.push(hdr("ETag", core.quote_etag(etag)))
+    if !cs_alg.is_empty() {
+        for h in checksum_value_headers(cs_alg.clone(), cs_value.clone(), "".clone(), false) {
+            r.headers.push(h.clone())
+        }
+    }
+    r
+}
+
+/// Streamed PutObject: validates checksums from the single-pass digests, commits the staging
+/// file to the object blob slot outside the state lock, and only then holds the lock to append
+/// metadata to the WAL (memory mode reads the staging file once and stores it under the lock).
+pub fn spooled_put_object(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>, req: Req, now: i64) -> Resp needs { std.sys.Fs } {
+    let .Some(sp) = req.spooled else { return err_resp(core.err_internal(), req) }
+    if !core.valid_key(req.key.clone(), core.MAX_KEY_BYTES) {
+        return err_resp(core.err_key_too_long(), req)
+    }
+    if sp.len > core.MAX_SINGLE_PUT {
+        return err_resp(core.err_entity_too_large(), req)
+    }
+    let (cs_alg, cs_value, cs_err) = validate_payload_checks(req)
+    if cs_err is .Some(e) {
+        return err_resp(e, req)
+    }
+    let user_meta: Vec<core.Pair> = collect_user_meta(req)
+    if user_meta_size(user_meta.clone()) > core.max_metadata_bytes(cfg.profile) {
+        return err_resp(core.err_metadata_too_large(), req)
+    }
+    let checksums: Vec<core.Pair> = []
+    let checksum_type: str = ""
+    if !cs_alg.is_empty() {
+        checksums.push(core.Pair { name: cs_alg.clone(), value: cs_value.clone() })
+        checksum_type = "FULL_OBJECT".clone()
+    }
+    let etag: str = std.enc.hex_str(sp.md5)
+    let meta: core.ObjectMeta = core.ObjectMeta {
+        bucket: req.bucket.clone(),
+        key: req.key.clone(),
+        size: sp.len,
+        etag: etag.clone(),
+        content_type: request_content_type(req),
+        last_modified: now,
+        headers: collect_system_headers(req),
+        user_meta,
+        checksums,
+        checksum_type,
+        storage_class: request_storage_class(req),
+        part_count: 0,
+        part_sizes: [],
+        part_checksums: [],
+    }
+    let snap: StoreSnapshot = std.sync.Shared.with_mutex<ServerState, StoreSnapshot>(shared_box, { mut st =>
+        StoreSnapshot { mem: store.is_memory(st.store), root: st.store.root.clone(), durability: st.store.durability }
+    })
+    if snap.mem {
+        let bytes: Vec<u8> = try { std.sys.Fs.read(sp.path.clone())? } catch { _ => return err_resp(core.err_internal(), req) }
+        return std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st =>
+            if !store.bucket_exists(st.store, req.bucket.clone()) {
+                return err_resp(core.err_no_such_bucket(), req)
+            }
+            let existing: Option<core.ObjectMeta> = store.get_object(st.store, req.bucket.clone(), req.key.clone())
+            let exists: bool = existing is .Some(_)
+            let etag_cur: str = ""
+            let lm_cur: i64 = 0
+            if existing is .Some(o) {
+                etag_cur = o.etag.clone()
+                lm_cur = o.last_modified
+            }
+            if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
+                return err_resp(core.err_precondition_failed(), req)
+            }
+            if !store.put_object(mut st.store, req.bucket.clone(), meta.clone(), bytes.view_of()) {
+                return err_resp(core.err_internal(), req)
+            }
+            spooled_put_ok(etag.clone(), cs_alg.clone(), cs_value.clone())
+        })
+    }
+    let check: Option<Resp> = std.sync.Shared.with_mutex<ServerState, Option<Resp>>(shared_box, { mut st =>
+        if !store.bucket_exists(st.store, req.bucket.clone()) {
+            return .Some(err_resp(core.err_no_such_bucket(), req))
+        }
+        let existing: Option<core.ObjectMeta> = store.get_object(st.store, req.bucket.clone(), req.key.clone())
+        let exists: bool = existing is .Some(_)
+        let etag_cur: str = ""
+        let lm_cur: i64 = 0
+        if existing is .Some(o) {
+            etag_cur = o.etag.clone()
+            lm_cur = o.last_modified
+        }
+        if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
+            return .Some(err_resp(core.err_precondition_failed(), req))
+        }
+        .None
+    })
+    if check is .Some(r) {
+        return r
+    }
+    if !store.commit_spool_object(snap.root.clone(), snap.durability, sp.path.clone(), req.bucket.clone(), req.key.clone()) {
+        return err_resp(core.err_internal(), req)
+    }
+    std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st =>
+        if !store.bucket_exists(st.store, req.bucket.clone()) {
+            return err_resp(core.err_no_such_bucket(), req)
+        }
+        if !store.put_object_metadata(mut st.store, req.bucket.clone(), meta.clone()) {
+            return err_resp(core.err_internal(), req)
+        }
+        spooled_put_ok(etag.clone(), cs_alg.clone(), cs_value.clone())
+    })
 }
 
 fn object_headers_for_get(mut r: Resp, meta: core.ObjectMeta, include_meta: bool) {
@@ -410,9 +532,6 @@ pub fn op_copy_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     if !core.evaluate_write_conditions(exists, etag_cur, lm_cur, opt_header(req, "if-match"), opt_header(req, "if-none-match"), opt_date(req, "if-modified-since"), opt_date(req, "if-unmodified-since")) {
         return err_resp(core.err_precondition_failed(), req)
     }
-    let .Some(data) = store.read_object_bytes(st.store, src_bucket.clone(), src_key.clone()) else {
-        return err_resp(core.err_internal(), req)
-    }
     let replace: bool = directive == "replace"
     let content_type: str = if replace { request_content_type(req) } else { src_meta.content_type.clone() }
     let headers: Vec<core.Pair> = if replace { collect_system_headers(req) } else { src_meta.headers.clone() }
@@ -420,9 +539,11 @@ pub fn op_copy_object(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     if user_meta_size(user_meta.clone()) > core.max_metadata_bytes(cfg.profile) {
         return err_resp(core.err_metadata_too_large(), req)
     }
-    let meta: core.ObjectMeta = build_object_meta(req, req.bucket.clone(), req.key.clone(), data.view_of(), now, content_type, headers, user_meta, [], "".clone(), storage_class)
-    let etag: str = meta.etag.clone()
-    if !store.put_object(mut st.store, req.bucket.clone(), meta, data.view_of()) {
+    let .Some((etag, size)) = store.copy_object_blob(mut st.store, src_bucket.clone(), src_key.clone(), req.bucket.clone(), req.key.clone()) else {
+        return err_resp(core.err_internal(), req)
+    }
+    let meta: core.ObjectMeta = build_object_meta_with_digest(req.bucket.clone(), req.key.clone(), size, etag.clone(), now, content_type, headers, user_meta, [], "".clone(), storage_class)
+    if !store.put_object_metadata(mut st.store, req.bucket.clone(), meta) {
         return err_resp(core.err_internal(), req)
     }
     let xml: str = "<CopyObjectResult xmlns=\"$S3_XMLNS\">${etag_xml(etag)}\n<LastModified>${core.iso8601(now)}</LastModified></CopyObjectResult>"

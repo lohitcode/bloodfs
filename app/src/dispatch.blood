@@ -5,7 +5,7 @@
 /// route to an operation → CORS headers on actual requests. Every failure becomes an S3 XML error.
 namespace bloodfs
 
-fn unsupported_subresource(query: str) -> Option<str> {
+pub fn unsupported_subresource(query: str) -> Option<str> {
     let names: Vec<str> = [
         "acl", "policy", "policyStatus", "versioning", "versions", "tagging", "lifecycle",
         "lifecycleConfiguration", "encryption", "website", "logging", "notification",
@@ -141,7 +141,7 @@ fn route(cfg: Config, mut st: ServerState, req: Req, req_id: str, now: i64) -> R
     err_resp(core.err_method_not_allowed(), req)
 }
 
-fn maybe_apply_cors(st: ServerState, req: Req, move r: Resp) -> Resp {
+pub fn maybe_apply_cors(st: ServerState, req: Req, move r: Resp) -> Resp {
     if !req.bucket.is_empty() {
         return apply_cors(st, req, move r)
     }

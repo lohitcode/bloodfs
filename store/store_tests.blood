@@ -385,6 +385,44 @@ test "streaming object temp writes, commits atomically, and aborts" {
     }
 }
 
+test "copy_object_blob copies memory and disk blobs with matching MD5" {
+    provide { std.sys.MemFs } {
+        let payload: Vec<u8> = std.bytes.of_str("hello copy blob")
+        // Memory mode: clone source blob and compute its MD5.
+        let m: Store = memory()
+        assert create_bucket(mut m, "app", 10)
+        assert put_object(mut m, "app", sample_meta("app", "src.txt", "e", payload.len()), payload.view_of())
+        let .Some((mem_etag, mem_size)) = copy_object_blob(mut m, "app", "src.txt", "app", "dst.txt") else { assert false; return () }
+        assert mem_size == payload.len() && mem_etag == core.md5_hex(payload.view_of())
+        assert put_object_metadata(mut m, "app", sample_meta("app", "dst.txt", mem_etag.clone(), mem_size))
+        if read_object_bytes(m, "app", "dst.txt") is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "hello copy blob"
+        } else { assert false }
+
+        // Disk mode: stream fixed-size chunks directly between files, including self-copy.
+        let s: Store = open("/copy-test")
+        assert create_bucket(mut s, "app", 10)
+        assert put_object(mut s, "app", sample_meta("app", "src.bin", "e", payload.len()), payload.view_of())
+        let .Some((disk_etag, disk_size)) = copy_object_blob(mut s, "app", "src.bin", "app", "dst.bin") else { assert false; return () }
+        assert disk_size == payload.len() && disk_etag == core.md5_hex(payload.view_of())
+        assert put_object_metadata(mut s, "app", sample_meta("app", "dst.bin", disk_etag.clone(), disk_size))
+        if read_object_bytes(s, "app", "dst.bin") is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "hello copy blob"
+        } else { assert false }
+        // Self-copy (metadata REPLACE path) must preserve bytes and digest without truncating.
+        let .Some((self_etag, self_size)) = copy_object_blob(mut s, "app", "src.bin", "app", "src.bin") else { assert false; return () }
+        assert self_size == payload.len() && self_etag == core.md5_hex(payload.view_of())
+        if read_object_bytes(s, "app", "src.bin") is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "hello copy blob"
+        } else { assert false }
+        // Missing source blob reports None without touching destination.
+        assert copy_object_blob(mut s, "app", "missing.bin", "app", "dst.bin") == .None
+        if read_object_bytes(s, "app", "dst.bin") is .Some(b) {
+            assert (std.bytes.to_str(b.view_of()) ?? "") == "hello copy blob"
+        } else { assert false }
+    }
+}
+
 test "read_object_range reads exact disk and memory ranges" {
     provide { std.sys.MemFs } {
         let s: Store = open("/range-test")

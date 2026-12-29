@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 BloodFS contributors
+
+namespace platform
+
+test "aws-chunked decoder is incremental and collects trailers" {
+    let wire: str = "5;chunk-signature=deadbeef\r\nhello\r\n6\r\n world\r\n0\r\nx-amz-checksum-crc32: y/Q5Jg==\r\n\r\n"
+    let raw: Vec<u8> = std.bytes.of_str(wire)
+    for step in [1u64, 2u64, 3u64, 7u64, raw.len()] {
+        let dec: AwsChunkedDecoder = AwsChunkedDecoder.new()
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let at: u64 = 0
+        while at < raw.len() {
+            let n: u64 = if raw.len() - at < step { raw.len() - at } else { step }
+            assert dec.feed(raw.view_of()[at..at + n], mut out)
+            at += n
+        }
+        assert dec.complete()
+        assert (std.bytes.to_str(out.view_of()) ?? "") == "hello world"
+        let tr = dec.trailers()
+        assert tr.len() == 1 && tr[0].name == "x-amz-checksum-crc32" && tr[0].value == "y/Q5Jg=="
+    }
+}
+
+test "aws-chunked decoder rejects truncation, garbage, and trailing bytes" {
+    let cases: Vec<str> = [
+        "5\r\nhel",
+        "zz\r\nhello\r\n0\r\n\r\n",
+        "5\r\nhello\r\n",
+        "0\r\nnot-a-header\r\n\r\n",
+        "0\r\n\r\nextra",
+    ]
+    for wire in cases {
+        let dec: AwsChunkedDecoder = AwsChunkedDecoder.new()
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ok: bool = dec.feed(std.bytes.of_str(wire).view_of(), mut out)
+        assert !(ok && dec.complete())
+    }
+}
+
+test "body spool single-pass digests and staging cleanup" {
+    provide { std.sys.MemFs } {
+        let plan: DigestPlan = DigestPlan { md5: true, sha256: true, sha1: true, crc32: true, crc32c: true, crc64nvme: true }
+        let .Some(spool) = BodySpool.create("/spool", 7u64, plan) else { assert false; return }
+        let a: Vec<u8> = std.bytes.of_str("hello ")
+        let b: Vec<u8> = std.bytes.of_str("bloodfs spool")
+        assert spool.write(a.view_of())
+        assert spool.write(b.view_of())
+        let body: SpooledBody = spool.finish()
+        let all: Vec<u8> = std.bytes.of_str("hello bloodfs spool")
+        assert body.len == all.len()
+        assert body.md5 == std.crypto.md5(all.view_of())
+        assert body.sha256 == std.crypto.sha256(all.view_of())
+        assert body.sha1 == std.crypto.sha1(all.view_of())
+        assert body.crc32 == std.hash.crc32(all.view_of())
+        assert body.crc32c == std.hash.crc32c(all.view_of())
+        assert body.crc64nvme == core.crc64nvme(all.view_of())
+        assert body.has_sha1 && body.has_crc32 && body.has_crc32c && body.has_crc64nvme && body.decode_ok
+        let staged: Vec<u8> = try { std.sys.Fs.read(body.path.clone())? } catch { _ => [] }
+        assert staged.len() == all.len() && staged.view_of() == all.view_of()
+        remove_spool_file(body.path.clone())
+        assert !(try { std.sys.Fs.exists(body.path.clone())? } catch { _ => false })
+    }
+}

@@ -150,6 +150,87 @@ pub fn op_upload_part(mut st: ServerState, cfg: Config, req: Req, now: i64) -> R
     r
 }
 
+struct PartPre {
+    err: Option<Resp>,
+    alg: str,
+    snap: StoreSnapshot,
+}
+
+fn spooled_part_ok(etag: str, cs_alg: str, cs_value: str) -> Resp {
+    let r: Resp = resp_empty(200)
+    r.headers.push(hdr("ETag", core.quote_etag(etag)))
+    if !cs_alg.is_empty() {
+        for h in checksum_value_headers(cs_alg.clone(), cs_value.clone(), "".clone(), false) {
+            r.headers.push(h.clone())
+        }
+    }
+    r
+}
+
+/// Streamed UploadPart: checks bucket/upload/key under a brief lock, validates single-pass
+/// checksums, commits the staging file to the part blob slot outside the lock (fsync + rename),
+/// then locks only to update upload metadata/WAL.
+pub fn spooled_upload_part(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>, req: Req, now: i64) -> Resp needs { std.sys.Fs } {
+    let .Some(sp) = req.spooled else { return err_resp(core.err_internal(), req) }
+    let upload_id_value: str = core.query_get(req.raw_query, "uploadId") ?? ""
+    let pre: PartPre = std.sync.Shared.with_mutex<ServerState, PartPre>(shared_box, { mut st =>
+        let snap: StoreSnapshot = StoreSnapshot { mem: store.is_memory(st.store), root: st.store.root.clone(), durability: st.store.durability }
+        if !store.bucket_exists(st.store, req.bucket.clone()) {
+            return PartPre { err: .Some(err_resp(core.err_no_such_bucket(), req)), alg: "".clone(), snap }
+        }
+        let .Some(up) = store.get_upload(st.store, req.bucket.clone(), upload_id_value.clone()) else {
+            return PartPre { err: .Some(err_resp(core.err_no_such_upload(), req)), alg: "".clone(), snap }
+        }
+        if up.key != req.key {
+            return PartPre { err: .Some(err_resp(core.err_no_such_upload(), req)), alg: "".clone(), snap }
+        }
+        PartPre { err: .None, alg: up.checksum_algorithm.clone(), snap }
+    })
+    if pre.err is .Some(r) {
+        return r
+    }
+    let .Some(pn_raw) = core.query_get(req.raw_query, "partNumber") else {
+        return err_resp(core.err_invalid_argument("Part number must be an integer between 1 and 10000, inclusive"), req)
+    }
+    let part_number: u64 = try { std.num.parse_u64(pn_raw.trim())? } catch { _ => return err_resp(core.err_invalid_argument("Part number must be an integer between 1 and 10000, inclusive"), req) }
+    if part_number < 1 || part_number > core.MAX_PART_NUMBER {
+        return err_resp(core.err_invalid_argument("Part number must be an integer between 1 and 10000, inclusive"), req)
+    }
+    let (cs_alg, cs_value, cs_err) = validate_payload_checks(req)
+    if cs_err is .Some(e) {
+        return err_resp(e, req)
+    }
+    if !pre.alg.is_empty() && !cs_alg.is_empty() && cs_alg != pre.alg {
+        return err_resp(core.err_invalid_request("Checksum algorithm $cs_alg does not match the algorithm specified in CreateMultipartUpload (${pre.alg})."), req)
+    }
+    let checksums: Vec<core.Pair> = []
+    if !cs_alg.is_empty() {
+        checksums.push(core.Pair { name: cs_alg.clone(), value: cs_value.clone() })
+    }
+    let etag: str = std.enc.hex_str(sp.md5)
+    let part: core.PartMeta = core.PartMeta { part_number, size: sp.len, etag: etag.clone(), last_modified: now, checksums }
+    if pre.snap.mem {
+        let bytes: Vec<u8> = try { std.sys.Fs.read(sp.path.clone())? } catch { _ => return err_resp(core.err_internal(), req) }
+        let resp: Resp = std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st =>
+            if !store.put_part(mut st.store, req.bucket.clone(), upload_id_value.clone(), part.clone(), bytes.view_of()) {
+                return err_resp(core.err_internal(), req)
+            }
+            spooled_part_ok(etag.clone(), cs_alg.clone(), cs_value.clone())
+        })
+        return resp
+    }
+    if !store.commit_spool_part(pre.snap.root.clone(), pre.snap.durability, sp.path.clone(), req.bucket.clone(), upload_id_value.clone(), part_number) {
+        return err_resp(core.err_internal(), req)
+    }
+    let resp: Resp = std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st =>
+        if !store.put_part_metadata(mut st.store, req.bucket.clone(), upload_id_value.clone(), part.clone()) {
+            return err_resp(core.err_internal(), req)
+        }
+        spooled_part_ok(etag.clone(), cs_alg.clone(), cs_value.clone())
+    })
+    resp
+}
+
 pub fn op_list_parts(st: ServerState, req: Req) -> Resp {
     if !store.bucket_exists(st.store, req.bucket.clone()) {
         return err_resp(core.err_no_such_bucket(), req)

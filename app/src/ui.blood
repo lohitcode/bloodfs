@@ -98,6 +98,29 @@ layer UiHandler(cfg: Config, move shared_box: std.sync.Shared<std.sync.Mutex<Ser
         })
         write_ui_response(mut tx, resp, date, close, method == "HEAD")
     }
+
+    fn spool_plan(_method: str, _target: str, _header_block: str) -> platform.SpoolPlan {
+        platform.SpoolPlan { stream: false }
+    }
+
+    fn handle_spooled(_method: str, _target: str, _header_block: str, _spooled: platform.SpooledBody, date: [u8], _close: bool, mut tx: std.bytes.Bytes) {
+        write_raw_refusal(mut tx, 500, "Internal Server Error", "application/json", "{\"error\":\"InternalError\"}", date, 0)
+    }
+
+    fn abort_spooled(_method: str, _target: str, _header_block: str) {
+        ()
+    }
+
+    fn refuse(status: u16, _method: str, _target: str, _header_block: str, date: [u8], mut tx: std.bytes.Bytes) {
+        let msg: str = match status {
+            413u16 => "{\"error\":\"EntityTooLarge: request body exceeds configured max_body limit.\"}",
+            503u16 => "{\"error\":\"SlowDown: aggregate in-flight upload memory limit reached.\"}",
+            500u16 => "{\"error\":\"InternalError: request could not be processed.\"}",
+            _ => "{\"error\":\"Bad Request: malformed request framing.\"}",
+        }
+        let reason: str = if status == 413u16 { "Payload Too Large" } else if status == 503u16 { "Service Unavailable" } else if status == 500u16 { "Internal Server Error" } else { "Bad Request" }
+        write_raw_refusal(mut tx, status, reason, "application/json", msg, date, if status == 503u16 { 1u64 } else { 0u64 })
+    }
 }
 
 // ---------------------------------------------------------------- JSON shapes (internal API)

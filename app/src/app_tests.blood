@@ -337,6 +337,60 @@ test "inflight framing parser handles length, chunked, aws-chunked, and conflict
 
     let f5: HeadFraming = parse_head_framing("Content-Length: 42\r\nContent-Length: 42")
     assert !f5.invalid && f5.has_content_length && f5.content_length == 42
+
+    // RFC 9112 §6.1: Transfer-Encoding: chunked cannot coexist with Content-Length.
+    let f6: HeadFraming = parse_head_framing("Transfer-Encoding: chunked\r\nContent-Length: 42")
+    assert f6.invalid && f6.chunked && f6.has_content_length
+    let f7: HeadFraming = parse_head_framing("Content-Length: 0\r\nTransfer-Encoding: gzip, Chunked")
+    assert f7.invalid && f7.chunked && f7.has_content_length
+}
+
+test "spooled request carries single-pass digests, trailers and decoded length" {
+    let payload: Vec<u8> = std.bytes.of_str("hello")
+    let sha: str = core.sha256_hex(payload.view_of())
+    let sp: SpoolInput = SpoolInput {
+        path: "/spool/stream.tmp.1-0".clone(),
+        len: 5,
+        md5: std.crypto.md5(payload.view_of()),
+        sha256: std.crypto.sha256(payload.view_of()),
+        sha1: std.crypto.sha1(payload.view_of()),
+        crc32: std.hash.crc32(payload.view_of()),
+        crc32c: std.hash.crc32c(payload.view_of()),
+        crc64nvme: core.crc64nvme(payload.view_of()),
+        has_sha1: true,
+        has_crc32: true,
+        has_crc32c: false,
+        has_crc64nvme: false,
+        trailers: [core.Header { name: "x-amz-checksum-crc32".clone(), value: core.crc32_base64(payload.view_of()) }],
+    }
+    let hdrs: str = "Host: localhost\r\nContent-Encoding: aws-chunked\r\nx-amz-decoded-content-length: 5\r\nx-amz-trailer: x-amz-checksum-crc32\r\n"
+    let req: Req = parse_request_with_spooled("PUT".clone(), "/b/k".clone(), hdrs, sp.clone(), true, "".clone())
+    assert req.decode_ok && req.was_chunked && req.content_encoding.is_empty()
+    assert req.spooled is .Some(_) && body_len(req) == 5
+    assert request_sha256_hex(req) == sha
+    assert request_md5_raw(req) == std.crypto.md5(payload.view_of())
+    let bad: Req = parse_request_with_spooled("PUT".clone(), "/b/k".clone(), "Host: localhost\r\nContent-Encoding: aws-chunked\r\nx-amz-decoded-content-length: 6\r\n".clone(), sp.clone(), true, "".clone())
+    assert !bad.decode_ok
+    let broken: Req = parse_request_with_spooled("PUT".clone(), "/b/k".clone(), hdrs.clone(), sp.clone(), false, "".clone())
+    assert !broken.decode_ok
+    let cs: ChecksumInfo = extract_checksum(req)
+    assert verify_checksums_spooled(cs.clone(), sp.clone()).is_none()
+    let bad_sp: SpoolInput = SpoolInput {
+        path: sp.path.clone(),
+        len: sp.len,
+        md5: sp.md5,
+        sha256: sp.sha256,
+        sha1: sp.sha1,
+        crc32: sp.crc32 ^ 1u32,
+        crc32c: sp.crc32c,
+        crc64nvme: sp.crc64nvme,
+        has_sha1: sp.has_sha1,
+        has_crc32: sp.has_crc32,
+        has_crc32c: sp.has_crc32c,
+        has_crc64nvme: sp.has_crc64nvme,
+        trailers: sp.trailers.clone(),
+    }
+    assert verify_checksums_spooled(cs, bad_sp) is .Some(_)
 }
 
 test "inflight memory estimate protects reads, oversized bodies, chunked, and aws-chunked" {

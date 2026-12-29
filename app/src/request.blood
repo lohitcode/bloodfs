@@ -5,6 +5,23 @@
 /// `<bucket>.localhost` virtual-hosted addressing, percent-decoded keys and aws-chunked bodies.
 namespace bloodfs
 
+/// Completed streaming-upload metadata copied from `platform.SpooledBody` into the app layer.
+pub struct SpoolInput {
+    pub path: str
+    pub len: u64
+    pub md5: [u8; 16]
+    pub sha256: [u8; 32]
+    pub sha1: [u8; 20]
+    pub crc32: u32
+    pub crc32c: u32
+    pub crc64nvme: u64
+    pub has_sha1: bool
+    pub has_crc32: bool
+    pub has_crc32c: bool
+    pub has_crc64nvme: bool
+    pub trailers: Vec<core.Header>
+}
+
 pub struct Req {
     pub method: str
     pub target: str
@@ -26,12 +43,31 @@ pub struct Req {
     pub bucket: str
     pub key: str
     pub virtual_host: bool
+    /// Present when the body was streamed directly to a staging file by the platform spooler.
+    pub spooled: Option<SpoolInput>
 }
 
 /// The effective request payload: the borrowed raw body for ordinary requests or the decoded
-/// aws-chunked payload when chunked.
+/// aws-chunked payload when chunked. Spooled requests never call this (use `body_len` / spool
+/// digests instead).
 pub fn body_view(req: Req) -> [u8] {
     if req.was_chunked { req.body.view_of() } else { req.raw_body }
+}
+
+pub fn body_len(req: Req) -> u64 {
+    if req.spooled is .Some(sp) { sp.len } else { body_view(req).len() }
+}
+
+pub fn request_sha256_hex(req: Req) -> str {
+    if req.spooled is .Some(sp) { std.enc.hex_str(sp.sha256) } else { core.sha256_hex(body_view(req)) }
+}
+
+pub fn request_md5_raw(req: Req) -> [u8; 16] {
+    if req.spooled is .Some(sp) { sp.md5 } else { core.md5_raw(body_view(req)) }
+}
+
+pub fn request_md5_hex(req: Req) -> str {
+    if req.spooled is .Some(sp) { std.enc.hex_str(sp.md5) } else { core.md5_hex(body_view(req)) }
 }
 
 pub fn parse_header_lines(block: str) -> Vec<core.Header> {
@@ -152,5 +188,71 @@ pub fn parse_request_with_endpoint(method: str, target: str, header_block: str, 
         bucket,
         key,
         virtual_host,
+        spooled: .None,
+    }
+}
+
+/// Parses request headers/target around a body already streamed to a staging file by the
+/// platform spooler. Mirrors `parse_request_with_endpoint`'s target/content-encoding and
+/// `x-amz-decoded-content-length` validation without materializing the payload.
+pub fn parse_request_with_spooled(method: str, target: str, header_block: str, spool: SpoolInput, spool_decode_ok: bool, public_endpoint: str) -> Req {
+    let headers: Vec<core.Header> = parse_header_lines(header_block)
+    let (raw_path, raw_query) = core.split_target(target)
+    let decoded: str = core.percent_decode(raw_path)
+    let host: str = clean_host(core.header_get(headers, "host") ?? "")
+    let vhost_bucket: str = match_vhost_bucket(host, public_endpoint)
+    let virtual_host: bool = !vhost_bucket.is_empty()
+    let bucket: str = ""
+    let key: str = ""
+    if virtual_host {
+        bucket = vhost_bucket
+        if decoded.starts_with("/") {
+            key = decoded[1..decoded.len].clone()
+        } else {
+            key = decoded.clone()
+        }
+    } else if decoded == "/" || decoded.is_empty() || decoded == "*" {
+        ()
+    } else {
+        let rest: str = if decoded.starts_with("/") { decoded[1..decoded.len].clone() } else { decoded.clone() }
+        let slash: Option<u64> = try { .Some(rest.find("/")?) } catch { _ => .None }
+        if slash is .Some(at) {
+            bucket = rest[0..at].clone()
+            key = rest[at + 1..rest.len].clone()
+        } else {
+            bucket = rest.clone()
+        }
+    }
+    let ce_raw: str = core.header_get(headers, "content-encoding") ?? ""
+    let content_encoding: str = strip_header_token(ce_raw, "aws-chunked")
+    let was_chunked: bool = header_token_contains(ce_raw, "aws-chunked")
+    let trailers: Vec<core.Header> = spool.trailers.clone()
+    let decode_ok: bool = spool_decode_ok
+    if decode_ok {
+        if core.header_get(headers, "x-amz-decoded-content-length") is .Some(v) {
+            if parse_strict_u64(v.trim()) is .Some(want) {
+                if want != spool.len { decode_ok = false }
+            } else {
+                decode_ok = false
+            }
+        }
+    }
+    Req {
+        method: method.clone(),
+        target: target.clone(),
+        raw_path,
+        raw_query,
+        path: decoded,
+        headers,
+        body: [],
+        raw_body: [],
+        trailers,
+        content_encoding,
+        was_chunked,
+        decode_ok,
+        bucket,
+        key,
+        virtual_host,
+        spooled: .Some(spool.clone()),
     }
 }

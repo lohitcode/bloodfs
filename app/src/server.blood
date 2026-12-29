@@ -145,6 +145,172 @@ pub fn handle_locked(cfg: Config, mut st: ServerState, method: str, target: str,
     Handled { resp, reqId: req_id, entry, isHead: is_head, profileLine: prof_line }
 }
 
+pub const SPOOL_THRESHOLD: u64 = 16384u64
+
+fn spool_plan_for(cfg: Config, method: str, target: str, header_block: str) -> platform.SpoolPlan {
+    let no_plan: platform.SpoolPlan = platform.SpoolPlan { stream: false }
+    if method != "PUT" { return no_plan }
+    let probe: Req = parse_request_with_endpoint(method.clone(), target.clone(), header_block.clone(), [], cfg.public_endpoint.clone())
+    if probe.bucket.is_empty() || probe.key.is_empty() { return no_plan }
+    if core.header_get(probe.headers, "x-amz-copy-source") is .Some(_) { return no_plan }
+    let q: str = probe.raw_query.clone()
+    if core.query_get(q.clone(), "versionId") is .Some(vid) {
+        if !vid.is_empty() { return no_plan }
+    }
+    if unsupported_subresource(q.clone()) is .Some(_) { return no_plan }
+    let has_upload_id: bool = core.query_has(q.clone(), "uploadId")
+    let has_part_number: bool = core.query_has(q.clone(), "partNumber")
+    if has_upload_id != has_part_number { return no_plan }
+    let f: HeadFraming = parse_head_framing(header_block)
+    if f.invalid { return no_plan }
+    if !f.chunked && f.has_content_length && f.content_length > cfg.max_body { return no_plan }
+    let has_wire_body: bool = f.chunked || (f.has_content_length && f.content_length > 0u64)
+    if !has_wire_body { return no_plan }
+    let stream: bool = if f.chunked || f.aws_chunked {
+        true
+    } else if f.has_content_length {
+        f.content_length >= SPOOL_THRESHOLD
+    } else {
+        false
+    }
+    if !stream { return no_plan }
+    let lower_h: str = core.ascii_lower(header_block.clone())
+    let checksums: bool = lower_h.contains("x-amz-checksum") || lower_h.contains("x-amz-trailer") || lower_h.contains("x-amz-sdk-checksum-algorithm")
+    let digests: platform.DigestPlan = platform.DigestPlan {
+        md5: true,
+        sha256: true,
+        sha1: checksums,
+        crc32: checksums,
+        crc32c: checksums,
+        crc64nvme: checksums,
+    }
+    platform.SpoolPlan { stream: true, digests }
+}
+
+fn spool_input_from_platform(b: platform.SpooledBody) -> SpoolInput {
+    let trailers: Vec<core.Header> = []
+    for tr in b.trailers {
+        trailers.push(core.Header { name: tr.name.clone(), value: tr.value.clone() })
+    }
+    SpoolInput {
+        path: b.path.clone(),
+        len: b.len,
+        md5: b.md5,
+        sha256: b.sha256,
+        sha1: b.sha1,
+        crc32: b.crc32,
+        crc32c: b.crc32c,
+        crc64nvme: b.crc64nvme,
+        has_sha1: b.has_sha1,
+        has_crc32: b.has_crc32,
+        has_crc32c: b.has_crc32c,
+        has_crc64nvme: b.has_crc64nvme,
+        trailers,
+    }
+}
+
+fn dispatch_spooled(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>, req: Req, req_id: str, now: i64) -> (Resp, Option<SigV4Diag>) needs { std.sys.Fs } {
+    if !req.decode_ok {
+        return (resp_error(core.err_incomplete_body(), req.raw_path.clone(), req_id), .None)
+    }
+    let (auth_err, diag) = authenticate_with_diag(cfg.clone(), req, req_id.clone(), now)
+    if auth_err is .Some(err) {
+        return (resp_error(err, req.raw_path.clone(), req_id), diag)
+    }
+    if check_header_policy(cfg.clone(), req) is .Some(err) {
+        return (resp_error(err, req.raw_path.clone(), req_id), .None)
+    }
+    let q: str = req.raw_query.clone()
+    let is_upload_part: bool = core.query_has(q.clone(), "uploadId") && core.query_has(q.clone(), "partNumber")
+    let r: Resp = if is_upload_part {
+        spooled_upload_part(cfg.clone(), shared_box, req, now)
+    } else {
+        spooled_put_object(cfg.clone(), shared_box, req, now)
+    }
+    let patched: Resp = patch_error_request_id(move r, req_id)
+    let r2: Resp = std.sync.Shared.with_mutex<ServerState, Resp>(shared_box, { mut st =>
+        maybe_apply_cors(st, req, move patched)
+    })
+    (r2, diag)
+}
+
+fn handle_spooled_request(
+    cfg: Config,
+    shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>,
+    method: str,
+    target: str,
+    header_block: str,
+    spooled: platform.SpooledBody,
+    now_ms: u64,
+) -> Handled needs { std.sys.Fs, std.sys.Clock } {
+    let now: i64 = now_secs()
+    let sp_in: SpoolInput = spool_input_from_platform(spooled)
+    let decode_ok: bool = spooled.decode_ok
+    let req: Req = parse_request_with_spooled(method.clone(), target.clone(), header_block.clone(), sp_in, decode_ok, cfg.public_endpoint.clone())
+    let req_id: str = std.sync.Shared.with_mutex<ServerState, str>(shared_box, { mut st =>
+        release_inflight(mut st, method.clone(), target.clone(), now_ms)
+        st.requests += 1
+        st.store.prof_blob_ns = 0
+        st.store.prof_meta_ns = 0
+        st.prof_auth_ns = 0
+        st.prof_checksum_ns = 0
+        st.prof_route_ns = 0
+        make_request_id(st.requests, st.startedAt)
+    })
+    let timer: std.time.Timer = std.time.Timer.start()
+    let (resp, diag) = dispatch_spooled(cfg.clone(), shared_box, req, req_id.clone(), now)
+    let dur_ms: u64 = timer.elapsed_ms()
+    let is_head: bool = req.method == "HEAD"
+    let err_code: str = extract_error_code(resp)
+    let bytes_sent: u64 = if is_head { 0u64 } else { resp.body.len() }
+    let bytes_in: u64 = body_len(req)
+    let (op, category) = classify_s3_op(req)
+    let entry_time: str = core.iso8601(now)
+    let method_s: str = req.method.clone()
+    let path_s: str = log_safe(req.raw_path.clone())
+    let bucket_s: str = req.bucket.clone()
+    let status: u16 = resp.status
+    let has_diag: bool = diag is .Some(_)
+    let profile_line: str = if cfg.profile_ops {
+        "[profile] $method_s $path_s status=$status parse_ns=0 auth_ns=0 checksum_ns=0 route_ns=0 blob_ns=0 meta_ns=0 total_ns=${dur_ms * 1_000_000u64}\n".clone()
+    } else {
+        "".clone()
+    }
+    std.sync.Shared.with_mutex<ServerState, Handled>(shared_box, { mut st =>
+        let seq: u64 = st.logNextSeq
+        let entry: LogEntry = LogEntry {
+            seq,
+            time: entry_time,
+            requestId: req_id.clone(),
+            method: method_s.clone(),
+            path: path_s.clone(),
+            status,
+            bytesSent: bytes_sent,
+            durationMs: dur_ms,
+            errorCode: err_code,
+        }
+        if diag is .Some(d) {
+            push_sigv4_diag(mut st, d)
+        }
+        push_ui_log_meta(mut st, UiLogMeta { seq, bucket: bucket_s, op, category, has_diag })
+        st.logNextSeq += 1
+        st.bytesIn += bytes_in
+        st.bytesOut += bytes_sent
+        push_log(mut st, entry)
+        Handled { resp, reqId: req_id, entry, isHead: is_head, profileLine: profile_line }
+    })
+}
+
+fn s3_refusal_for(status: u16) -> core.S3Error {
+    match status {
+        413u16 => core.err_entity_too_large(),
+        500u16 => core.err_internal(),
+        503u16 => core.err_slow_down(),
+        408u16 => core.err_incomplete_body(),
+        _ => core.err_invalid_request("Malformed or conflicting request framing."),
+    }
+}
+
 /// Capability-carrying handler layer provided at the program root (see platform/src/server.blood).
 layer S3Handler(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>): platform.Handler needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     fn check_head(method: str, target: str, header_block: str, date: [u8], mut tx: std.bytes.Bytes) -> bool {
@@ -192,6 +358,47 @@ layer S3Handler(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerSt
             stdout_line(handled.profileLine.clone())
         }
         write_response(mut tx, handled.resp, date, close, handled.isHead, handled.reqId)
+    }
+
+    fn spool_plan(method: str, target: str, header_block: str) -> platform.SpoolPlan {
+        spool_plan_for(cfg.clone(), method, target, header_block)
+    }
+
+    fn handle_spooled(method: str, target: str, header_block: str, spooled: platform.SpooledBody, date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let ms: u64 = std.sys.Clock.now() / 1_000_000
+        let handled: Handled = handle_spooled_request(cfg.clone(), shared_box, method.clone(), target.clone(), header_block.clone(), spooled, ms)
+        let line: str = if cfg.log_format == "json" {
+            "${std.json.encode(handled.entry)}\n"
+        } else {
+            text_log_line(handled.entry.clone())
+        }
+        stdout_line(line)
+        if !handled.profileLine.is_empty() {
+            stdout_line(handled.profileLine.clone())
+        }
+        write_response(mut tx, handled.resp, date, close, handled.isHead, handled.reqId)
+    }
+
+    fn abort_spooled(method: str, target: str, _header_block: str) {
+        let ms: u64 = std.sys.Clock.now() / 1_000_000
+        let _: bool = std.sync.Shared.with_mutex<ServerState, bool>(shared_box, { mut st =>
+            release_inflight(mut st, method.clone(), target.clone(), ms)
+            true
+        })
+    }
+
+    fn refuse(status: u16, _method: str, target: str, _header_block: str, date: [u8], mut tx: std.bytes.Bytes) {
+        let (raw_path, _q) = core.split_target(target)
+        let err: core.S3Error = s3_refusal_for(status)
+        let xml: str = core.error_xml(err, raw_path, "0000000000000000")
+        let reason: str = match status {
+            408u16 => "Request Timeout",
+            413u16 => "Payload Too Large",
+            500u16 => "Internal Server Error",
+            503u16 => "Service Unavailable",
+            _ => "Bad Request",
+        }
+        write_raw_refusal(mut tx, status, reason, "application/xml", xml, date, if status == 503u16 { 1u64 } else { 0u64 })
     }
 }
 
