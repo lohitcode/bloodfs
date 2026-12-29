@@ -9,7 +9,7 @@ This note explains how BloodFS moves object bytes today, what the streaming desi
 >
 > Go's `net/http` is different: every handler gets a live streaming `r.Body` (`io.ReadCloser`), so `shyim/local-s3` can call `io.Copy(io.MultiWriter(f, h), body)` with a 32 KiB buffer and stream straight to a temp file. That is why its process anon memory stays around 12.7 MiB across 16 × 64 MiB concurrent uploads, while its roughly 1.2 GiB cgroup total is mostly reclaimable Linux file page cache.
 >
-> What already works today on `feat/streaming-spool-and-copy` (direct to disk): disk-to-disk `CopyObject` in 64 KiB chunks (0.159 s, memory 3.39→3.56 MiB) and the fixed-buffer streaming `PUT` spooler. Full `PUT` / `UploadPart` spooling is either an upstream `pkg/http` change or a custom streaming reader of roughly 600–1,200 LOC.
+> What already works today in BloodFS 0.2.0 (direct to disk): disk-to-disk `CopyObject` in 64 KiB chunks (0.159 s, memory 3.39→3.56 MiB) and the fixed-buffer streaming `PUT` spooler. Full `PUT` / `UploadPart` spooling is either an upstream `pkg/http` change or a custom streaming reader of roughly 600–1,200 LOC.
 
 ## What the terms mean
 
@@ -23,19 +23,19 @@ This note explains how BloodFS moves object bytes today, what the streaming desi
 
 ## The three stages of I/O
 
-The benchmark report compares the older BloodFS version `359290b` (RAM then disk) with the new `feat/streaming-spool-and-copy` (direct to disk).
+The benchmark report compares the older BloodFS 0.1.0 (RAM then disk) with BloodFS 0.2.0 (direct to disk).
 
 Think of memory as a bathtub. The story is about what happens when more water arrives than the tub can hold.
 
-1. **Stage 1 — Unbounded RAM buffering ("open bathtub, no overflow drain").** Before `359290b`, whole objects piled up in RAM with no cap. Sixteen 64 MiB uploads peaked at 1,900.91 MiB memory, and a single 64 MiB `CopyObject` hit 67.27 MiB memory.
+1. **Stage 1 — Unbounded RAM buffering ("open bathtub, no overflow drain").** Before BloodFS 0.1.0, whole objects piled up in RAM with no cap. Sixteen 64 MiB uploads peaked at 1,900.91 MiB memory, and a single 64 MiB `CopyObject` hit 67.27 MiB memory.
 2. **Stage 2 — Capped RAM buffering ("bathtub with an overflow guard").** `PUT` still buffers in RAM, but `--max-inflight-bytes` (default 256 MiB) rejects excess requests before the body with `503 SlowDown` + `Retry-After: 1`. Sixteen 64 MiB uploads peaked at 511.47 MiB memory (`200×4 / 503×12`), while `CopyObject` already streams disk-to-disk in 64 KiB chunks.
-3. **Stage 3 — Direct to disk: fixed-buffer streaming & disk-to-disk `CopyObject` ("bucket relay").** Bytes pass transiently through a small reused 64 KiB buffer and are never accumulated in RAM. `shyim/local-s3` is the reference implementation at 8.57 MiB anon RAM (`200×16`). The BloodFS direct-to-disk spooler and 64 KiB disk-to-disk `CopyObject` on `feat/streaming-spool-and-copy` are built and verified: on the release binary with a 1 GiB cap, 16 × 64 MiB uploads complete at 6.08 MiB peak memory (5.23 MiB post-burst, 0 stray temp files) in 3.449 s; a single 64 MiB `PUT` takes 0.250 s (memory 3.28→3.59 MiB) and a 64 MiB `CopyObject` takes 0.159 s (memory 3.39→3.56 MiB). With the default 256 MiB cap, a 16-way burst admits 4 and rejects 12 pre-body with `503 SlowDown` at 4.16 MiB peak memory.
+3. **Stage 3 — Direct to disk: fixed-buffer streaming & disk-to-disk `CopyObject` ("bucket relay").** Bytes pass transiently through a small reused 64 KiB buffer and are never accumulated in RAM. `shyim/local-s3` is the reference implementation at 8.57 MiB anon RAM (`200×16`). The BloodFS direct-to-disk spooler and 64 KiB disk-to-disk `CopyObject` in BloodFS 0.2.0 are built and verified: on the release binary with a 1 GiB cap, 16 × 64 MiB uploads complete at 6.08 MiB peak memory (5.23 MiB post-burst, 0 stray temp files) in 3.449 s; a single 64 MiB `PUT` takes 0.250 s (memory 3.28→3.59 MiB) and a 64 MiB `CopyObject` takes 0.159 s (memory 3.39→3.56 MiB). With the default 256 MiB cap, a 16-way burst admits 4 and rejects 12 pre-body with `503 SlowDown` at 4.16 MiB peak memory.
 
 | Stage | Analogy | User-space RAM with 16 × 64 MiB | Status in BloodFS |
 | --- | --- | --- | --- |
-| **1 — Unbounded RAM buffering** | Open bathtub, no overflow drain | Whole objects accumulate with no cap; 16 × 64 MiB peaked at 1,900.91 MiB memory (64 MiB `CopyObject` at 67.27 MiB memory) | Before `359290b` |
+| **1 — Unbounded RAM buffering** | Open bathtub, no overflow drain | Whole objects accumulate with no cap; 16 × 64 MiB peaked at 1,900.91 MiB memory (64 MiB `CopyObject` at 67.27 MiB memory) | Before BloodFS 0.1.0 |
 | **2 — Capped RAM buffering** | Bathtub with an overflow guard | `PUT` still buffers in RAM; `--max-inflight-bytes` (256 MiB default) rejects excess pre-body with `503 SlowDown` + `Retry-After: 1`; 16 × 64 MiB peaked at 511.47 MiB memory (`200×4 / 503×12`) | Implemented; `CopyObject` already streams disk-to-disk |
-| **3 — Direct to disk: fixed-buffer streaming & disk-to-disk `CopyObject`** | Bucket relay | Tiny reused 64 KiB buffer, never accumulated (`local-s3`: 8.57 MiB anon, `200×16`); BloodFS burst peak 6.08 MiB memory in 3.449 s, single `PUT` 3.59 MiB peak memory, `CopyObject` 3.56 MiB peak memory | Built and verified on `feat/streaming-spool-and-copy` |
+| **3 — Direct to disk: fixed-buffer streaming & disk-to-disk `CopyObject`** | Bucket relay | Tiny reused 64 KiB buffer, never accumulated (`local-s3`: 8.57 MiB anon, `200×16`); BloodFS burst peak 6.08 MiB memory in 3.449 s, single `PUT` 3.59 MiB peak memory, `CopyObject` 3.56 MiB peak memory | Built and verified in BloodFS 0.2.0 |
 
 > [!NOTE]
 > The benchmark report measures these three stages on BloodFS alongside `local-s3` and RustFS.
@@ -46,7 +46,7 @@ Think of memory as a bathtub. The story is about what happens when more water ar
 | **64 MiB CopyObject** (seed PUT, clean restart same storage, copy) | **200×1**; 0.168 s; `current` 6.30→**74.60**; `anon` 4.44→6.45; `file` 0.00→**64.00** | **200×1**; 0.199 s; `current` 26.66→**112.86**; `anon` 23.33→43.24; `file` 0.00→**64.02** | **200×1**; 0.155 s; memory 3.19→**67.27** | **200×1**; 0.159 s; memory 3.39→**3.56** |
 | **16 × 64 MiB PUT burst** | **200×16, 503×0**; wall 6.510 s; `current` 8.19→**1065.04**; `anon` 6.43→**8.57**; `file` 0.00→**1024.00** | **200×16/503×0**; wall 6.397 s; `current` 38.48→**1174.46**; `anon` 26.45→**107.97**; `file` 8.10→**1032.32** | **200×16, 503×0**; wall 3.406 s; memory 3.16→**1900.91** | **200×16, 503×0**; wall 3.449 s; memory 3.27→**6.08**; post memory **5.23**; 0 stray temp files |
 
-## The old architecture: buffered I/O (RAM then disk, older version `359290b`)
+## The old architecture: buffered I/O (RAM then disk, BloodFS 0.1.0)
 
 ```mermaid
 flowchart LR
@@ -70,7 +70,7 @@ The short version is simplicity and an API constraint.
 3. **Blood's `pkg/http` works this way today.** Even on Blood `origin/dev` (`4ee1e3c06`), `pkg/http/server/exchange.blood:20` notes that `CompletedBody.Spooled` is not yet produced; `BodyPlan.Spool` routes still arrive as `Buffered`. Go gives handlers a live `r.Body`; Blood does not yet.
 4. **It is fast for small objects.** Typical local-dev and CI payloads (KB to low MB) avoid extra temp-file coordination and keep the code surface small.
 
-## The new architecture: streaming and disk-to-disk I/O (direct to disk, `feat/streaming-spool-and-copy`)
+## The new architecture: streaming and disk-to-disk I/O (direct to disk, BloodFS 0.2.0)
 
 ```mermaid
 flowchart LR
@@ -100,6 +100,6 @@ There is no exact line count until it is fully implemented, but the rough scale 
 ## Current status
 
 - **Shipped:** the aggregate `--max-inflight-bytes` cap protects small runners immediately with zero upstream `pkg/http` changes.
-- **Built and verified:** the custom direct-to-disk spooler on `feat/streaming-spool-and-copy` streams through a small reused 64 KiB buffer and handled 16 × 64 MiB uploads at 6.08 MiB peak memory (5.23 MiB post-burst, 0 stray temp files) in 3.449 s with a 1 GiB cap; with the default 256 MiB cap, 4 are admitted and 12 rejected pre-body at 4.16 MiB peak memory. Single 64 MiB `PUT` runs at 0.250 s (memory 3.28→3.59 MiB) and `CopyObject` streams disk-to-disk in 64 KiB chunks at 0.159 s (memory 3.39→3.56 MiB).
+- **Built and verified:** the custom direct-to-disk spooler in BloodFS 0.2.0 streams through a small reused 64 KiB buffer and handled 16 × 64 MiB uploads at 6.08 MiB peak memory (5.23 MiB post-burst, 0 stray temp files) in 3.449 s with a 1 GiB cap; with the default 256 MiB cap, 4 are admitted and 12 rejected pre-body at 4.16 MiB peak memory. Single 64 MiB `PUT` runs at 0.250 s (memory 3.28→3.59 MiB) and `CopyObject` streams disk-to-disk in 64 KiB chunks at 0.159 s (memory 3.39→3.56 MiB).
 - **Still to do:** streaming `GET` responses (currently assembled into a `Vec<u8>`), plus full `PUT` / `UploadPart` integration once Blood's `pkg/http` exposes a spooled body path.
 - **Measurements:** see [s3-memory-benchmark-report.md](s3-memory-benchmark-report.md). It measures all three stages on BloodFS alongside `local-s3` and RustFS.

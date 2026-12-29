@@ -7,10 +7,26 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 Within 0.x, the public contract (S3/R2 wire API, CLI commands/flags/exit codes, env vars,
 Docker usage, data format) stays compatible across releases.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- Added the aggregate in-flight upload cap `--max-inflight-bytes` /
+  `BLOODFS_MAX_INFLIGHT_BYTES` (default 256 MiB, shared across the S3 and web UI
+  listeners); excess concurrent uploads are rejected pre-body with `503 SlowDown`
+  and `Retry-After: 1`.
+- Added a 64 KiB direct-to-disk streaming spooler for `PUT` and `UploadPart`:
+  bodies are decoded, hashed and written incrementally to a temp file before
+  verification and atomic rename.
+- Added a 64 KiB disk-to-disk `CopyObject` path in disk mode so copies stream
+  between files without loading the full object into memory.
+- Added `BLOODFS_PROFILE_OPS=1` for per-request parse/auth/checksum/route/blob/meta
+  timing lines.
 
 ### Changed
 
+- Requests carrying both `Transfer-Encoding` and `Content-Length` are rejected with
+  HTTP `400` per RFC 9112.
 - **Performance & local resource usage:** metadata mutations now append O(1) framed
   records to a CRC32C-checked `index.wal` (replayed on startup with torn-tail
   recovery, compacted into `index.json` at 500 entries / 2 MiB and on clean
@@ -23,8 +39,17 @@ Docker usage, data format) stays compatible across releases.
   `partNumber` GETs read only the requested range, assembled completed multipart
   objects part-by-part into one staging file, pre-sized large HTTP response buffers,
   and switched CRC64NVME to a 256-entry lookup table.
-- Added `BLOODFS_PROFILE_OPS=1` for per-request parse/auth/checksum/route/blob/meta
-  timing lines.
+
+### Upgrade notes
+
+- Data format remains `1` and the compatibility line remains `0.1`; no data
+  migration is required.
+- **Blood toolchain:** `0.0.24`
+- **Data format:** `1`
+- **Contract changes:** additive only (`--max-inflight-bytes`,
+  `BLOODFS_MAX_INFLIGHT_BYTES`, and the `maxInflightBytesDefault` / `maxConnsDefault`
+  fields in `bloodfs contract --json`); existing commands, flags, environment
+  variables and exit codes are unchanged.
 
 ## [0.1.0] - 2026-12-27
 
@@ -119,5 +144,5 @@ language, for local development and CI only.
 - **Data format:** `1`
 - **Contract changes:** initial contract (no prior contract to diff against).
 
-[Unreleased]: https://github.com/lohitcode/bloodfs/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/lohitcode/bloodfs/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/lohitcode/bloodfs/releases/tag/v0.1.0

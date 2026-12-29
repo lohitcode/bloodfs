@@ -80,7 +80,7 @@ LABEL org.opencontainers.image.title="BloodFS" \
       org.opencontainers.image.source="https://github.com/lohitcode/bloodfs" \
       org.opencontainers.image.url="https://github.com/lohitcode/bloodfs" \
       org.opencontainers.image.documentation="https://github.com/lohitcode/bloodfs#readme" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="0.2.0" \
       org.opencontainers.image.vendor="BloodFS contributors" \
       org.opencontainers.image.authors="BloodFS contributors"
 

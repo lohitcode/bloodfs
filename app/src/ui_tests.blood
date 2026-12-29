@@ -193,7 +193,7 @@ test "rendered page escapes dynamic config and carries no unresolved placeholder
     let page: str = render_app_page(cfg)
     assert page.starts_with("<!doctype html>")
     assert page.contains("<script>")
-    assert page.contains("v0.1.0")
+    assert page.contains("v0.2.0")
     assert page.contains("Blood 0.0.24")
     assert page.contains("http://127.0.0.1:9000")
     assert page.contains("not affiliated with Anomaly, AWS or Cloudflare")
@@ -206,7 +206,7 @@ test "rendered page escapes dynamic config and carries no unresolved placeholder
     assert !page.contains("{{UI_PORT}}")
     // Clean Workbench shell: top bar, 3-pane collapsible/resizable layout, search/sort controls.
     assert page.contains("class=\"wordmark\"")
-    assert page.contains("v0.1.0 · blood 0.0.24")
+    assert page.contains("v0.2.0 · blood 0.0.24")
     assert !page.contains("Local objects.")
     assert !page.contains("[1]</span>")
     assert !page.contains("[2]</span>")
@@ -274,7 +274,7 @@ test "rendered page escapes dynamic config and carries no unresolved placeholder
 test "render_app_page escapes hostile configuration values" {
     let cfg: Config = Config { access_key: "<b>".clone(), signing_region: "<script>alert(1)</script>".clone(), ..ui_test_cfg() }
     let page: str = render_app_page(cfg)
-    assert page.contains("v0.1.0")
+    assert page.contains("v0.2.0")
     // The region placeholder is escaped; the static template never interpolates access or secret keys.
     assert !page.contains("<script>alert(1)</script>")
     assert page.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
@@ -577,7 +577,7 @@ test "state and error JSON serializers escape strings" {
     let r: Resp = ui_state(cfg, st)
     let body: str = std.bytes.to_str(r.body.view_of()) ?? ""
     assert body.contains("\"product\":\"bloodfs\"")
-    assert body.contains("\"version\":\"0.1.0\"")
+    assert body.contains("\"version\":\"0.2.0\"")
     assert body.contains("\"blood\":\"0.0.24\"")
     assert body.contains("\"profile\":\"s3\"")
     assert body.contains("\"region\":\"us-east-1\"")

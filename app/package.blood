@@ -4,7 +4,7 @@
 // BloodFS binary: CLI, configuration, S3 API layer and wiring.
 Package {
     name: "bloodfs"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "bloodfs.main"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env, .Tty]
     deps: [
