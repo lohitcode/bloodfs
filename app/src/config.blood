@@ -10,6 +10,11 @@ pub const DEFAULT_SECRET_KEY: str = "bloodfs-dev-secret"
 pub const DEFAULT_PORT: u16 = 9000
 pub const DEFAULT_HOST: str = "127.0.0.1"
 pub const DEFAULT_MAX_BODY: u64 = 64 * 1024 * 1024
+pub const DEFAULT_MAX_INFLIGHT_BYTES: u64 = 256 * 1024 * 1024
+pub const DEFAULT_MAX_CONNS: u64 = 1024
+pub const DEFAULT_IDLE_MS: u64 = 60000
+pub const DEFAULT_READ_PROGRESS_MS: u64 = 15000
+pub const CHUNKED_WIRE_HEADROOM: u64 = 4 * 1024 * 1024
 pub const DEFAULT_MAX_HEAD: u64 = 16384
 pub const DEFAULT_MAX_HEADERS: u64 = 64
 pub const DEFAULT_SKEW_SECONDS: i64 = 900
@@ -29,6 +34,8 @@ pub struct Config {
     pub buckets: Vec<str>
     pub log_format: str
     pub max_body: u64
+    pub max_inflight_bytes: u64 = 268435456
+    pub max_conns: u64 = 1024
     pub max_head: u64
     pub max_headers: u64
     pub skew_seconds: i64
@@ -203,6 +210,8 @@ pub fn default_config() -> Config needs { std.sys.Env } {
         buckets: split_buckets(env_str("BLOODFS_BUCKETS", "")),
         log_format: "text".clone(),
         max_body: DEFAULT_MAX_BODY,
+        max_inflight_bytes: DEFAULT_MAX_INFLIGHT_BYTES,
+        max_conns: DEFAULT_MAX_CONNS,
         max_head: DEFAULT_MAX_HEAD,
         max_headers: DEFAULT_MAX_HEADERS,
         skew_seconds: DEFAULT_SKEW_SECONDS,
@@ -252,6 +261,22 @@ pub fn default_config() -> Config needs { std.sys.Env } {
             cfg.max_body = v
         } else {
             set_first_error(mut cfg, "invalid BLOODFS_MAX_BODY_BYTES: $mb_raw (must be > 0)")
+        }
+    }
+    let mi_raw: str = env_str("BLOODFS_MAX_INFLIGHT_BYTES", "")
+    if !mi_raw.trim().is_empty() {
+        if parse_strict_u64(mi_raw.trim()) is .Some(v) && v > 0 {
+            cfg.max_inflight_bytes = v
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_MAX_INFLIGHT_BYTES: $mi_raw (must be > 0)")
+        }
+    }
+    let mc_raw: str = env_str("BLOODFS_MAX_CONNS", "")
+    if !mc_raw.trim().is_empty() {
+        if parse_strict_u64(mc_raw.trim()) is .Some(v) && v > 0 {
+            cfg.max_conns = v
+        } else {
+            set_first_error(mut cfg, "invalid BLOODFS_MAX_CONNS: $mc_raw (must be > 0)")
         }
     }
     let mh_raw: str = env_str("BLOODFS_MAX_HEAD_BYTES", "")
@@ -334,6 +359,7 @@ fn flag_value(arg: str) -> Option<(str, str)> {
 
 pub fn resolve_config(args: Vec<str>) -> Config needs { std.sys.Env } {
     let cfg: Config = default_config()
+    let inflight_explicit: bool = !env_str("BLOODFS_MAX_INFLIGHT_BYTES", "").trim().is_empty()
     let mut_i: u64 = 0
     let n: u64 = args.len()
     let command_set: bool = false
@@ -345,6 +371,7 @@ pub fn resolve_config(args: Vec<str>) -> Config needs { std.sys.Env } {
         // --name=value form.
         if flag_value(arg.clone()) is .Some(kv) {
             let (name, value) = kv
+            if name == "--max-inflight-bytes" { inflight_explicit = true }
             apply_flag(mut cfg, name, value)
             if !cfg.error.is_empty() { break }
             mut_i += 1
@@ -365,13 +392,14 @@ pub fn resolve_config(args: Vec<str>) -> Config needs { std.sys.Env } {
             } else if arg == "--version" {
                 cfg.command = "version"
                 command_set = true
-            } else if arg == "--profile" || arg == "--port" || arg == "--ui-port" || arg == "--host" || arg == "--public-endpoint" || arg == "--data-dir" || arg == "--durability" || arg == "--access-key" || arg == "--secret-key" || arg == "--region" || arg == "--buckets" || arg == "--log-format" || arg == "--max-body-bytes" || arg == "--max-head-bytes" || arg == "--max-headers" || arg == "--clock-skew-seconds" {
+            } else if arg == "--profile" || arg == "--port" || arg == "--ui-port" || arg == "--host" || arg == "--public-endpoint" || arg == "--data-dir" || arg == "--durability" || arg == "--access-key" || arg == "--secret-key" || arg == "--region" || arg == "--buckets" || arg == "--log-format" || arg == "--max-body-bytes" || arg == "--max-inflight-bytes" || arg == "--max-conns" || arg == "--max-head-bytes" || arg == "--max-headers" || arg == "--clock-skew-seconds" {
                 if mut_i + 1 >= n {
                     cfg.error = "missing value for $arg"
                     break
                 }
                 mut_i += 1
                 let value: str = args[mut_i].clone()
+                if arg == "--max-inflight-bytes" { inflight_explicit = true }
                 apply_flag(mut cfg, arg, value)
                 if !cfg.error.is_empty() { break }
             } else {
@@ -403,10 +431,19 @@ pub fn resolve_config(args: Vec<str>) -> Config needs { std.sys.Env } {
             cfg.error = "UI port (${cfg.ui_port}) must differ from API port (${cfg.port})"
         } else if cfg.max_body == 0 {
             cfg.error = "--max-body-bytes must be greater than 0"
+        } else if cfg.max_inflight_bytes == 0 {
+            cfg.error = "--max-inflight-bytes must be greater than 0"
+        } else if cfg.max_conns == 0 {
+            cfg.error = "--max-conns must be greater than 0"
+        } else if inflight_explicit && cfg.max_inflight_bytes < cfg.max_body {
+            cfg.error = "--max-inflight-bytes (${cfg.max_inflight_bytes}) must be >= --max-body-bytes (${cfg.max_body})"
         } else if cfg.max_head == 0 {
             cfg.error = "--max-head-bytes must be greater than 0"
         } else if cfg.max_headers == 0 {
             cfg.error = "--max-headers must be greater than 0"
+        }
+        if cfg.error.is_empty() && !inflight_explicit && cfg.max_inflight_bytes < cfg.max_body {
+            cfg.max_inflight_bytes = cfg.max_body
         }
         if cfg.error.is_empty() && cfg.profile is core.Profile.S3 && (cfg.signing_region == "auto") {
             // `auto` is the R2 region; on the s3 profile it is accepted as us-east-1 alias.
@@ -479,6 +516,18 @@ fn apply_flag(mut cfg: Config, name: str, value: str) {
         } else {
             cfg.error = "invalid --max-body-bytes: $value (must be > 0)"
         }
+    } else if name == "--max-inflight-bytes" {
+        if parse_strict_u64(value.trim()) is .Some(v) && v > 0 {
+            cfg.max_inflight_bytes = v
+        } else {
+            cfg.error = "invalid --max-inflight-bytes: $value (must be > 0)"
+        }
+    } else if name == "--max-conns" {
+        if parse_strict_u64(value.trim()) is .Some(v) && v > 0 {
+            cfg.max_conns = v
+        } else {
+            cfg.error = "invalid --max-conns: $value (must be > 0)"
+        }
     } else if name == "--max-head-bytes" {
         if parse_strict_u64(value.trim()) is .Some(v) && v > 0 {
             cfg.max_head = v
@@ -502,4 +551,4 @@ fn apply_flag(mut cfg: Config, name: str, value: str) {
     }
 }
 
-pub const HELP_TEXT: str = "BloodFS — an S3/R2-compatible object-storage emulator for the Blood language\n\nUsage:\n  bloodfs [serve] [flags]     start the S3/R2 API server (default command)\n  bloodfs version [--json]    print version, Blood toolchain and data-format info\n  bloodfs doctor [--json]     run local diagnostics\n  bloodfs contract [--json]   print the machine-readable capability contract\n  bloodfs migrate [--check]   check (or refuse) data-directory migrations\n  bloodfs help                show this help\n\nFlags:\n  --profile s3|r2             compatibility profile (default: s3; env BLOODFS_PROFILE)\n  --host ADDR                 bind address: 127.0.0.1 (default), localhost, or 0.0.0.0\n  --port N                    API port 1..=65535 (default: 9000; env BLOODFS_PORT)\n  --ui-port N                 Web UI port 1..=65535 (default: 9001; env BLOODFS_UI_PORT)\n  --public-endpoint URL       public http(s)://host[:port] for virtual-host/Location (env BLOODFS_PUBLIC_ENDPOINT)\n  --data-dir DIR|memory       data directory or ephemeral memory mode (env BLOODFS_DATA_DIR)\n  --durability MODE           strict | ordered (default) | relaxed (env BLOODFS_DURABILITY)\n  --access-key KEY            access key (default: bloodfs; env BLOODFS_ACCESS_KEY)\n  --secret-key SECRET         secret key (default: bloodfs-dev-secret; env BLOODFS_SECRET_KEY)\n  --region REGION             signing region (default: us-east-1 for s3, auto for r2)\n  --buckets a,b,c             create buckets at startup (env BLOODFS_BUCKETS)\n  --log-format text|json      request log format (default: text; env BLOODFS_LOG_FORMAT)\n  --max-body-bytes N          largest accepted request body, > 0 (default: 67108864)\n  --max-head-bytes N          largest accepted request head, > 0 (default: 16384)\n  --max-headers N             maximum request headers, > 0 (default: 64)\n  --clock-skew-seconds N      allowed SigV4 clock skew in seconds (default: 900)\n  --no-migrate                disable automatic migration checks at startup\n  --no-ui                     disable the optional web UI on --ui-port (env BLOODFS_UI=off)\n  --json                      machine-readable output for version/doctor/contract/migrate\n  -h, --help                  show this help\n  --version                   print the version\n\nBloodFS is for local development and CI only. Not for production data, not for\nuntrusted networks. Docs: README.md.\n"
+pub const HELP_TEXT: str = "BloodFS — an S3/R2-compatible object-storage emulator for the Blood language\n\nUsage:\n  bloodfs [serve] [flags]     start the S3/R2 API server (default command)\n  bloodfs version [--json]    print version, Blood toolchain and data-format info\n  bloodfs doctor [--json]     run local diagnostics\n  bloodfs contract [--json]   print the machine-readable capability contract\n  bloodfs migrate [--check]   check (or refuse) data-directory migrations\n  bloodfs help                show this help\n\nFlags:\n  --profile s3|r2             compatibility profile (default: s3; env BLOODFS_PROFILE)\n  --host ADDR                 bind address: 127.0.0.1 (default), localhost, or 0.0.0.0\n  --port N                    API port 1..=65535 (default: 9000; env BLOODFS_PORT)\n  --ui-port N                 Web UI port 1..=65535 (default: 9001; env BLOODFS_UI_PORT)\n  --public-endpoint URL       public http(s)://host[:port] for virtual-host/Location (env BLOODFS_PUBLIC_ENDPOINT)\n  --data-dir DIR|memory       data directory or ephemeral memory mode (env BLOODFS_DATA_DIR)\n  --durability MODE           strict | ordered (default) | relaxed (env BLOODFS_DURABILITY)\n  --access-key KEY            access key (default: bloodfs; env BLOODFS_ACCESS_KEY)\n  --secret-key SECRET         secret key (default: bloodfs-dev-secret; env BLOODFS_SECRET_KEY)\n  --region REGION             signing region (default: us-east-1 for s3, auto for r2)\n  --buckets a,b,c             create buckets at startup (env BLOODFS_BUCKETS)\n  --log-format text|json      request log format (default: text; env BLOODFS_LOG_FORMAT)\n  --max-body-bytes N          largest accepted request body, > 0 (default: 67108864)\n  --max-inflight-bytes N      aggregate in-flight upload byte cap, >= max-body (default: 268435456; env BLOODFS_MAX_INFLIGHT_BYTES)\n  --max-conns N               maximum concurrent HTTP connections per listener (default: 1024; env BLOODFS_MAX_CONNS)\n  --max-head-bytes N          largest accepted request head, > 0 (default: 16384)\n  --max-headers N             maximum request headers, > 0 (default: 64)\n  --clock-skew-seconds N      allowed SigV4 clock skew in seconds (default: 900)\n  --no-migrate                disable automatic migration checks at startup\n  --no-ui                     disable the optional web UI on --ui-port (env BLOODFS_UI=off)\n  --json                      machine-readable output for version/doctor/contract/migrate\n  -h, --help                  show this help\n  --version                   print the version\n\nBloodFS is for local development and CI only. Not for production data, not for\nuntrusted networks. Docs: README.md.\n"

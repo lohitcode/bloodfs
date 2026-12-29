@@ -147,12 +147,41 @@ pub fn handle_locked(cfg: Config, mut st: ServerState, method: str, target: str,
 
 /// Capability-carrying handler layer provided at the program root (see platform/src/server.blood).
 layer S3Handler(cfg: Config, shared_box: std.sync.Shared<std.sync.Mutex<ServerState>>): platform.Handler needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    fn check_head(method: str, target: str, header_block: str) -> bool {
+    fn check_head(method: str, target: str, header_block: str, date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        let f: HeadFraming = parse_head_framing(header_block)
+        if f.invalid {
+            let (raw_path, _q) = core.split_target(target)
+            let xml: str = core.error_xml(core.err_invalid_request("Invalid or conflicting Content-Length header."), raw_path, "0000000000000000")
+            write_raw_refusal(mut tx, 400, "Bad Request", "application/xml", xml, date, 0)
+            return false
+        }
+        if !f.chunked && f.has_content_length && f.content_length > cfg.max_body {
+            let (raw_path, _q) = core.split_target(target)
+            let xml: str = core.error_xml(core.err_entity_too_large(), raw_path, "0000000000000000")
+            write_raw_refusal(mut tx, 413, "Payload Too Large", "application/xml", xml, date, 0)
+            return false
+        }
+        let reserve: u64 = estimate_request_memory(method.clone(), f, cfg.max_body, cfg.max_inflight_bytes)
+        if reserve == 0 { return true }
+        let ms: u64 = std.sys.Clock.now() / 1_000_000
+        let ok: bool = std.sync.Shared.with_mutex<ServerState, bool>(shared_box, { mut st =>
+            try_reserve_inflight(mut st, cfg.max_inflight_bytes, method.clone(), target.clone(), reserve, ms, DEFAULT_IDLE_MS)
+        })
+        if !ok {
+            let (raw_path, _q) = core.split_target(target)
+            let xml: str = core.error_xml(core.err_slow_down(), raw_path, "0000000000000000")
+            write_raw_refusal(mut tx, 503, "Service Unavailable", "application/xml", xml, date, 1)
+            return false
+        }
         true
     }
 
     fn handle(method: str, target: str, header_block: str, body: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
-        let handled: Handled = std.sync.Shared.with_mutex<ServerState, Handled>(shared_box, { mut st => handle_locked(cfg.clone(), mut st, method.clone(), target.clone(), header_block.clone(), body) })
+        let ms: u64 = std.sys.Clock.now() / 1_000_000
+        let handled: Handled = std.sync.Shared.with_mutex<ServerState, Handled>(shared_box, { mut st =>
+            release_inflight(mut st, method.clone(), target.clone(), ms)
+            handle_locked(cfg.clone(), mut st, method.clone(), target.clone(), header_block.clone(), body)
+        })
         let line: str = if cfg.log_format == "json" {
             "${std.json.encode(handled.entry)}\n"
         } else {

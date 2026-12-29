@@ -76,6 +76,9 @@ above. No bucket or object versioning exists; overwrites replace the stored obje
 | Clock skew | ±900 s default | `--clock-skew-seconds` / `BLOODFS_CLOCK_SKEW_SECONDS` |
 | User metadata | 2,048 bytes (`s3`) / 8,192 bytes (`r2`) | Profile-dependent |
 | Buffered request body | 67,108,864 bytes (64 MiB) default | `--max-body-bytes` / `BLOODFS_MAX_BODY_BYTES`; applies per request (single PUT or each UploadPart) |
+| Aggregate in-flight uploads | 268,435,456 bytes (256 MiB) default | `--max-inflight-bytes` / `BLOODFS_MAX_INFLIGHT_BYTES`; shared across S3 and UI listeners; excess uploads return `503 SlowDown` before buffering (`aws-chunked` reserves 2× for decoding) |
+| Concurrent HTTP connections | 1,024 per listener | `--max-conns` / `BLOODFS_MAX_CONNS` |
+| Upload read-progress stall timeout | 15 s | Stalled uploads close early instead of holding buffered memory for the full 60 s `idle_ms` |
 | Request head / headers | 16,384 bytes / 64 headers | `--max-head-bytes`, `--max-headers` |
 | Idle timeout / drain | 60 s / 5 s | Platform server defaults |
 | Durability mode | `ordered` (`fdatasync` / `F_BARRIERFSYNC`) | `--durability strict\|ordered\|relaxed`, `BLOODFS_DURABILITY` (`strict` = `fsync`/`F_FULLFSYNC`; `relaxed` = atomic rename only) |
@@ -96,11 +99,13 @@ above. No bucket or object versioning exists; overwrites replace the stored obje
    (with the limited `s3` ACL `private` exception above).
 5. **`UploadPartCopy` is absent.** Multipart uploads require uploading each part's
    bytes with `UploadPart`; server-side part copy is not available.
-6. **Bodies are buffered with a 64 MiB default cap.** Single-request payloads larger
-   than `--max-body-bytes` are rejected; use multipart uploads (each part within the
-   cap) or raise the flag. Streaming to unbounded sizes is not supported. Completed
-   multipart objects are assembled part-by-part into a staging file rather than held
-   twice in memory.
+6. **Bodies are buffered with a 64 MiB per-request default cap and a 256 MiB aggregate cap.**
+   Single-request payloads larger than `--max-body-bytes` are rejected (`413 EntityTooLarge`
+   before buffering); concurrent uploads that would exceed `--max-inflight-bytes` are
+   rejected with `503 SlowDown` + `Retry-After: 1` before buffering (shared across port 9000
+   and the web UI on port 9001; `aws-chunked` reserves 2× to account for decoding). Use
+   multipart uploads or raise the flags for larger single requests. Completed multipart
+   objects are assembled part-by-part into a staging file rather than held twice in memory.
    **Metadata durability** is a local-dev trade-off selected by `--durability`:
    `ordered` (default) flushes via `fdatasync`/`F_BARRIERFSYNC` and appends to an
    `index.wal` replayed on startup (torn tails are discarded at the last valid CRC32C

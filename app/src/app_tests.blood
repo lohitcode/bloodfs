@@ -321,3 +321,88 @@ test "BF-037 parse_cors_rules rejects overflowing MaxAgeSeconds" {
     let xml_big: str = "<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><MaxAgeSeconds>99999999999999999999</MaxAgeSeconds></CORSRule></CORSConfiguration>"
     assert parse_cors_rules(std.bytes.of_str(xml_big)) == .None
 }
+
+test "inflight framing parser handles length, chunked, aws-chunked, and conflicts" {
+    let f1: HeadFraming = parse_head_framing("Host: localhost\r\nContent-Length: 1024\r\nContent-Encoding: aws-chunked")
+    assert !f1.invalid && f1.has_content_length && f1.content_length == 1024 && !f1.chunked && f1.aws_chunked
+
+    let f2: HeadFraming = parse_head_framing("Content-Length: 100\r\nContent-Length: 200")
+    assert f2.invalid
+
+    let f3: HeadFraming = parse_head_framing("Content-Length: abc")
+    assert f3.invalid
+
+    let f4: HeadFraming = parse_head_framing("Transfer-Encoding: gzip, chunked")
+    assert !f4.invalid && f4.chunked && !f4.has_content_length
+
+    let f5: HeadFraming = parse_head_framing("Content-Length: 42\r\nContent-Length: 42")
+    assert !f5.invalid && f5.has_content_length && f5.content_length == 42
+}
+
+test "inflight memory estimate protects reads, oversized bodies, chunked, and aws-chunked" {
+    let max_body: u64 = 64
+    let max_inflight: u64 = 256
+    let put_32: HeadFraming = parse_head_framing("Content-Length: 32")
+    assert estimate_request_memory("GET".clone(), put_32, max_body, max_inflight) == 0
+    assert estimate_request_memory("HEAD".clone(), put_32, max_body, max_inflight) == 0
+    assert estimate_request_memory("DELETE".clone(), put_32, max_body, max_inflight) == 0
+    assert estimate_request_memory("PUT".clone(), put_32, max_body, max_inflight) == 32
+    assert estimate_request_memory("POST".clone(), put_32, max_body, max_inflight) == 32
+
+    let put_over: HeadFraming = parse_head_framing("Content-Length: 100")
+    assert estimate_request_memory("PUT".clone(), put_over, max_body, max_inflight) == 0
+
+    let put_chunked: HeadFraming = parse_head_framing("Transfer-Encoding: chunked")
+    assert estimate_request_memory("PUT".clone(), put_chunked, max_body, max_inflight) == 64
+
+    let put_aws_chunked: HeadFraming = parse_head_framing("Content-Length: 64\r\nContent-Encoding: aws-chunked")
+    assert estimate_request_memory("PUT".clone(), put_aws_chunked, max_body, max_inflight) == 128
+    // Deadlock-free clamp when max_inflight == max_body for a single valid aws-chunked upload.
+    assert estimate_request_memory("PUT".clone(), put_aws_chunked, 64, 64) == 64
+}
+
+test "inflight reservation enforces cap, releases oldest, and expires dropped uploads" {
+    let st: ServerState = new_state(store.memory(), 1767225600)
+    assert try_reserve_inflight(mut st, 128, "PUT".clone(), "/b/a".clone(), 64, 1000, 5000)
+    assert try_reserve_inflight(mut st, 128, "PUT".clone(), "/b/b".clone(), 64, 1100, 5000)
+    assert st.inflight_bytes == 128 && st.inflight_rejected == 0
+    assert !try_reserve_inflight(mut st, 128, "PUT".clone(), "/b/c".clone(), 1, 1200, 5000)
+    assert st.inflight_bytes == 128 && st.inflight_rejected == 1
+
+    release_inflight(mut st, "PUT".clone(), "/b/a".clone(), 1300)
+    assert st.inflight_bytes == 64 && st.inflight_reservations.len() == 1
+    assert try_reserve_inflight(mut st, 128, "PUT".clone(), "/b/c".clone(), 64, 1400, 5000)
+    assert st.inflight_bytes == 128
+
+    // Simulated dropped clients: advance past TTL and verify full recovery.
+    assert try_reserve_inflight(mut st, 128, "PUT".clone(), "/b/d".clone(), 64, 7000, 5000)
+    assert st.inflight_bytes == 64 && st.inflight_reservations.len() == 1
+
+    // Duplicate target releases oldest only; zero-byte requests are no-ops.
+    assert try_reserve_inflight(mut st, 128, "PUT".clone(), "/b/d".clone(), 64, 7100, 5000)
+    assert st.inflight_bytes == 128
+    release_inflight(mut st, "PUT".clone(), "/b/d".clone(), 7200)
+    assert st.inflight_bytes == 64 && st.inflight_reservations.len() == 1
+    assert try_reserve_inflight(mut st, 128, "GET".clone(), "/b/d".clone(), 0, 7200, 5000)
+}
+
+test "config validates max-inflight-bytes and max-conns flags" {
+    provide { std.sys.Env.Empty } {
+        let def: Config = resolve_config(["serve".clone()])
+        assert def.error.is_empty()
+        assert def.max_inflight_bytes == DEFAULT_MAX_INFLIGHT_BYTES
+        assert def.max_conns == DEFAULT_MAX_CONNS
+
+        let raised: Config = resolve_config(["serve".clone(), "--max-body-bytes".clone(), "536870912".clone()])
+        assert raised.error.is_empty() && raised.max_inflight_bytes == 536870912
+
+        let bad_low: Config = resolve_config(["serve".clone(), "--max-body-bytes".clone(), "1024".clone(), "--max-inflight-bytes".clone(), "512".clone()])
+        assert !bad_low.error.is_empty() && bad_low.error.contains("--max-inflight-bytes")
+
+        let custom: Config = resolve_config(["serve".clone(), "--max-inflight-bytes=2048".clone(), "--max-body-bytes=1024".clone(), "--max-conns=128".clone()])
+        assert custom.error.is_empty() && custom.max_inflight_bytes == 2048 && custom.max_conns == 128
+
+        let bad_conns: Config = resolve_config(["serve".clone(), "--max-conns=0".clone()])
+        assert !bad_conns.error.is_empty() && bad_conns.error.contains("--max-conns")
+    }
+}

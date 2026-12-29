@@ -3,9 +3,8 @@
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
+    types: [opened, reopened]
   workflow_dispatch:
 
 permissions:
@@ -74,6 +73,9 @@ jobs:
           ./bloodfs doctor
           ./bloodfs help | grep -Fq serve
 
+      - name: Run local-dev, concurrency & memory-limit test suite
+        run: python3 tests/local_dev_suite.py --bin ./bloodfs
+
       - name: Shared library check
         run: |
           set -euo pipefail
@@ -137,7 +139,7 @@ jobs:
 
   docker-build:
     name: docker build + push (${{ matrix.platform }})
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build-test
     permissions:
       contents: read
@@ -230,7 +232,7 @@ jobs:
 
   docker-merge:
     name: docker merge multi-arch (:dev)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: docker-build
     permissions:
       contents: read

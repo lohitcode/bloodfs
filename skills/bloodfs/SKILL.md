@@ -84,6 +84,8 @@ locked, `5` migration blocked. JSON details: `references/cli-json.md`.
 | `--buckets a,b` | `BLOODFS_BUCKETS` | none (created at startup) |
 | `--log-format text\|json` | `BLOODFS_LOG_FORMAT` | `text` |
 | `--max-body-bytes` | `BLOODFS_MAX_BODY_BYTES` | `67108864` (64 MiB) |
+| `--max-inflight-bytes` | `BLOODFS_MAX_INFLIGHT_BYTES` | `268435456` (256 MiB aggregate cap, shared across `:9000`/`:9001`; `aws-chunked` reserves `2×`) |
+| `--max-conns` | `BLOODFS_MAX_CONNS` | `1024` (per listener) |
 | `--max-head-bytes` | `BLOODFS_MAX_HEAD_BYTES` | `16384` |
 | `--max-headers` | `BLOODFS_MAX_HEADERS` | `64` |
 | `--clock-skew-seconds` | `BLOODFS_CLOCK_SKEW_SECONDS` | `900` |
@@ -147,6 +149,7 @@ binary or tool names in this release; use the CLI and standard S3 SDKs.
 | `501 NotImplemented` | Unsupported operation/header | See `references/operations.md`; don't retry |
 | Connection refused | Server not running / different port | Start `bloodfs serve`, check `--port` and Docker `-p 9000:9000` |
 | Body rejected / too large | Above `--max-body-bytes` (64 MiB) | Use multipart, or raise the env/flag |
+| `503 SlowDown` (`Retry-After: 1`) | Concurrent uploads hit `--max-inflight-bytes` (256 MiB default; `aws-chunked` reserves `2×`) | Lower concurrency, retry with backoff, or raise `BLOODFS_MAX_INFLIGHT_BYTES` |
 | Exit `2` | Unknown flag/command or invalid value | Check `bloodfs help`, env values |
 | Exit `3` | Data written by newer BloodFS | Upgrade forward; never downgrade; zero writes occurred |
 | Exit `4` | Data dir locked by running server | Stop it; never run two servers on one dir |

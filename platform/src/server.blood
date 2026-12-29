@@ -12,16 +12,19 @@ namespace platform
 
 pub struct Options {
     pub max_body: u64 = 67108864
+    pub max_chunked_wire: u64 = 0
     pub max_head: u64 = 16384
     pub max_headers: u64 = 64
+    pub max_conns: u64 = 1024
     pub idle_ms: u64 = 60000
+    pub read_progress_ms: u64 = 15000
     pub drain_ms: u64 = 5000
 }
 
 /// Minimal raw HTTP/1.1 handler service: one call per buffered request.
 /// `header_block` is the raw CRLF header lines (no request line, no final blank line).
 pub service Handler {
-    fn check_head(method: str, target: str, header_block: str) -> bool
+    fn check_head(method: str, target: str, header_block: str, date: [u8], mut tx: std.bytes.Bytes) -> bool
     fn handle(method: str, target: str, header_block: str, body: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes)
 }
 
@@ -58,7 +61,7 @@ layer BridgeHandler: http.ConnHandler needs { Handler } {
             write_bad_utf8(mut tx, date)
             return false
         }
-        Handler.check_head(method, target, hb)
+        Handler.check_head(method, target, hb, date, mut tx)
     }
 
     fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
@@ -88,13 +91,23 @@ pub fn listen(host: str, port: u16) -> std.os.Fd needs { std.sys.Net } fails { s
 }
 
 fn to_http_options(options: Options) -> http.ServeOptions {
+    let chunked_wire: u64 = if options.max_chunked_wire > 0 {
+        options.max_chunked_wire
+    } else if options.max_body > 0xffffffffffffffffu64 - 4194304u64 {
+        0xffffffffffffffffu64
+    } else {
+        options.max_body + 4194304u64
+    }
     let cfg: http.Config = http.Config {
         max_body: options.max_body,
+        max_chunked_wire: chunked_wire,
         max_head: options.max_head,
         max_headers: options.max_headers,
         idle_ms: options.idle_ms,
+        read_progress_ms: options.read_progress_ms,
     }
-    http.ServeOptions { config: cfg, drain_ms: options.drain_ms }
+    let mc: u64 = if options.max_conns > 0 { options.max_conns } else { 1024u64 }
+    http.ServeOptions { config: cfg, max_conns: mc, drain_ms: options.drain_ms }
 }
 
 /// Serves the provided `platform.Handler` until SIGINT/SIGTERM arrives (draining in-flight
@@ -154,7 +167,7 @@ pub fn serve_until_cancelled(listener: std.os.Fd, options: Options) -> bool
         std.sys.Net.set_nonblocking(listener, true)?
         let raw: i32 = listener.borrow().raw_fd()
         let sockets: http.SocketTransport = http.SocketTransport { listener: raw }
-        let reactor: http.Reactor = http.Reactor.open(cfg, raw, 10000)?
+        let reactor: http.Reactor = http.Reactor.open(cfg, raw, sopts.max_conns)?
         defer reactor.close_sockets(sockets)
         let date: http.DateCache = http.DateCache.new()
         let ms: u64 = std.sys.Clock.now() / 1_000_000
