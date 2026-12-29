@@ -39,7 +39,7 @@ RUN apt-get update \
 # verifies the archive's SHA-256 against the release's SHA256SUMS.txt before
 # extracting, then smoke-runs `blood --version`. For a hardened/hermetic build,
 # vendor install.sh and the archive into the build context instead of fetching.
-RUN curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh \
+RUN curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh \
  && sh /tmp/blood-install.sh --version "${BLOOD_VERSION}" --root /opt/blood --no-default \
  && rm -f /tmp/blood-install.sh
 ENV PATH="/opt/blood/toolchains/v${BLOOD_VERSION}:${PATH}"
