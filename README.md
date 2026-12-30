@@ -1,5 +1,7 @@
 # BloodFS
 
+[![BloodPkg](https://bloodpkg.org/badge/lohitcode/bloodfs.svg)](https://bloodpkg.org/pkg/lohitcode/bloodfs/)
+
 <img src="assets/logo.svg" alt="BloodFS logo" width="84" height="84" align="right">
 
 A small, single-binary S3/R2-compatible object-storage emulator for local development and CI, written in [Blood](https://github.com/anomalyco/blood).
